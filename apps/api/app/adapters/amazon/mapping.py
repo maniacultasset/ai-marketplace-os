@@ -59,6 +59,10 @@ spec's `marketplace_field` and `value_map` (DATABASE.md:541-542, T49).
 - SI8 T5: a child's `item_name` is the family title plus ` - <Colour>, <Size>` (the template's
   mapped values for the family's axes only; `child_title`), cut to the stored definition's
   `item_name.maxLength` (else 200) by shortening the title at a word boundary, never the suffix.
+- 28 December: the seller's HSN code (`facts.hsn_code`) and packer (`facts.packer`) go on every
+  item whose own stored definition declares their attributes, in its shape (`compliance`); the
+  manufacturer contact goes under the name or names that definition declares. With no stored
+  definition, or one that declares none of them, the payload is what it was.
 - Client item 5 (2026-11-12): every item of a mapped listing whose template names an Amazon
   browse node (`external_category_id`, digits only) sends it as `recommended_browse_nodes`
   (`[{value, marketplace_id}]`); with none set nothing is sent and nothing is guessed.
@@ -85,12 +89,13 @@ from mkos_schemas.jobs import AttributeSpec, CategoryTemplate
 from mkos_schemas.listing import AttributeValue, CanonicalListing
 from mkos_schemas.paths import is_valid_field_path
 
+from app.adapters.amazon import compliance, schema_check, sizing
 from app.adapters.amazon import constants as c
-from app.adapters.amazon import schema_check, sizing
 from app.adapters.amazon.repairs import apply_repairs
 from app.adapters.base import (
     FACT_SPEC_KEYS,
     PACKAGE_PATHS,
+    PACKER_PATH,
     PRICE_PATHS,
     STYLE_FACT_KEYS,
     AdapterItem,
@@ -502,10 +507,12 @@ def _fact_attributes(
     mapped: CategoryTemplate | None,
     facts: SellerFacts | None,
     marketplace_id: str,
+    schema: ProductTypeSchema | None,
 ) -> tuple[dict[str, list[dict[str, Any]]], list[str], list[ErrorItem]]:
     """(Amazon attribute -> entries, the `facts.*` paths sent, errors) for one item's seller
-    facts. Each goes through the pinned template's spec of the same key; a missing manufacturer
-    or country is MISSING_ATTRIBUTE whatever the template version (D6)."""
+    facts. `schema`: the item's own stored definition. Each goes through the pinned template's spec
+    of the same key; a missing manufacturer or country is MISSING_ATTRIBUTE whatever the template
+    version (D6)."""
     out: dict[str, list[dict[str, Any]]] = {}
     sent: list[str] = []
     errors: list[ErrorItem] = []
@@ -562,7 +569,35 @@ def _fact_attributes(
         if key == "manufacturer" and facts is not None:
             address = (facts.manufacturer_address or "").strip()
             contact = f"{value}, {address}" if address else value
-            out[c.MANUFACTURER_CONTACT] = [_entry(contact, marketplace_id)]
+            second = c.RTIP_MANUFACTURER_CONTACT
+            entries = compliance.contact(schema, second, contact, marketplace_id)
+            if entries:
+                out[second] = entries
+            if schema_check.declares(schema, c.MANUFACTURER_CONTACT) or not schema_check.declares(
+                schema, second
+            ):
+                out[c.MANUFACTURER_CONTACT] = [_entry(contact, marketplace_id)]
+    if facts is None:
+        return out, sent, errors
+    # `seller_facts` gives no packer address without a name
+    packer = ", ".join(
+        part for one in (facts.packer_name, facts.packer_address) if (part := (one or "").strip())
+    )
+    for name, path, entries in (
+        (
+            c.PACKER_CONTACT,
+            PACKER_PATH,
+            compliance.contact(schema, c.PACKER_CONTACT, packer, marketplace_id),
+        ),
+        (
+            c.EXTERNAL_PRODUCT_INFORMATION,
+            "facts.hsn_code",
+            compliance.hsn_code(schema, (facts.hsn_code or "").strip(), marketplace_id),
+        ),
+    ):
+        if entries:
+            out[name] = entries
+            sent.append(path)
     return out, sent, errors
 
 
@@ -780,7 +815,10 @@ def item_payload(
         sent.append(path)
 
     facts = listing.unit_facts.get(unit.product_id)
-    extra, fact_sent, fact_errors = _fact_attributes(unit, mapped, facts, marketplace_id)
+    own = _own_definition(listing, unit.item_role)
+    if own is not None and template is not None and own.product_type != template.product_type:
+        own = None  # another product type's definition says nothing about this item
+    extra, fact_sent, fact_errors = _fact_attributes(unit, mapped, facts, marketplace_id, own)
     for name, entries in extra.items():
         attributes.setdefault(name, []).extend(entries)
     sent += fact_sent
@@ -910,6 +948,57 @@ def item_index(
     return dict(sorted(out.items()))
 
 
+def expand_paths(
+    paths: Sequence[str], index: Mapping[str, tuple[str, ...]], carried: Sequence[str]
+) -> list[str]:
+    """`paths` plus every path that feeds the same Amazon attribute (C6)."""
+    out = set(paths)
+    for feeds in index.values():
+        if out & set(feeds):
+            out |= {p for p in feeds if p in carried}
+    return sorted(out)
+
+
+@dataclass(frozen=True)
+class PatchChoice:
+    """What a PATCH of some field paths sends for one item."""
+
+    scope: list[str]
+    """Every path the PATCH answers for (`expand_paths`)."""
+    blocked: dict[str, ErrorItem]
+    names: list[str]
+    """The attributes it replaces, sorted."""
+
+
+def patch_choice(
+    listing: AdapterListing,
+    one: MappedItem,
+    index: Mapping[str, tuple[str, ...]],
+    errors: Sequence[ErrorItem],
+    paths: Sequence[str],
+) -> PatchChoice:
+    """The one rule of which attributes a PATCH of `paths` carries: the adapter sends them, and the
+    record of what was sent (`sent.sent_record`) names the same ones."""
+    own = item_index(index, one)
+    scope = expand_paths(paths, own, one.paths)
+    blocked = {e.field: e for e in errors if e.field in scope}
+    attributes = one.payload["attributes"]
+    # SI11 (T10): a repaired attribute rides with its field path; a dropped one (`drop_locked`)
+    # is simply not in the payload, so no `delete` op is sent
+    repaired_ids = {rid for rid, _path, _from, _to in one.repaired}
+    repaired = {
+        r.attribute
+        for r in listing.repairs
+        if r.id in repaired_ids and r.field_path in scope and r.value is not None
+    }
+    names = {
+        name
+        for name, feeds in own.items()
+        if name in attributes and any(p in scope and p not in blocked for p in feeds)
+    }
+    return PatchChoice(scope, blocked, sorted(names | (repaired & set(attributes))))
+
+
 def reverse_index(template: CategoryTemplate | None) -> Mapping[str, tuple[str, ...]]:
     """Amazon attribute -> the field paths that feed it (sorted)."""
     index: dict[str, set[str]] = {}
@@ -925,6 +1014,9 @@ def reverse_index(template: CategoryTemplate | None) -> Mapping[str, tuple[str, 
     # fails `listing` and a price retry patches the offer only
     index[c.OFFER_ATTRIBUTE] = set(PRICE_PATHS)
     index[c.MANUFACTURER_CONTACT] = {"facts.manufacturer"}
+    index[c.RTIP_MANUFACTURER_CONTACT] = {"facts.manufacturer"}
+    index[c.PACKER_CONTACT] = {PACKER_PATH}
+    index[c.EXTERNAL_PRODUCT_INFORMATION] = {"facts.hsn_code"}
     # item 15: the packed box
     index[c.PACKAGE_DIMENSIONS] = {PACKAGE_PATHS[0]}
     index[c.PACKAGE_WEIGHT] = {PACKAGE_PATHS[1]}

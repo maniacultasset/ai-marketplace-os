@@ -65,6 +65,7 @@ from mkos_schemas.health import (
     EvidenceItem,
     SourceType,
 )
+from mkos_schemas.rules import RuleSet
 
 from app.services.rules_engine.template import is_recommendation
 
@@ -78,6 +79,7 @@ __all__ = [
     "SnapshotSignals",
     "check_for",
     "draft_findings",
+    "for_health",
     "missing_in",
     "normalised_issues",
     "snapshot_findings",
@@ -87,6 +89,18 @@ Origin = Literal["rules", "schema"]
 
 BE_FINDING_CHECKS: Final = BACKEND_OWNED_CHECKS
 DRAFT_NOT_APPLICABLE: Final = frozenset({"C01", "C02", "C04"})
+# The Amazon text rules read on 28 December 2026. A draft's own checks and a publish hold it to
+# them; a health report never scores them (`for_health`).
+PACKS_NOT_IN_HEALTH: Final = frozenset(
+    {
+        "title_target",
+        "title_symbols",
+        "bullet_claims",
+        "bullet_refund",
+        "bullet_emoji",
+        "search_asin",
+    }
+)
 RULES_CHECK: Final = "C03"
 SCHEMA_CHECK: Final = "C05"
 STATUS_CHECK: Final = "C01"
@@ -313,6 +327,15 @@ def _content_findings(
         if first is not None:
             items[check_id] = first
     return findings, items
+
+
+def for_health(report: ErrorReport, ruleset: RuleSet) -> ErrorReport:
+    """`report` (made with `ruleset`) without the items of `PACKS_NOT_IN_HEALTH`, for a live
+    listing, a draft and a fix's re-score alike. A listing published before those rules must not
+    turn into a failed check, and one scale on every side keeps a fix comparable with its base scan
+    and a stored scan the same request, so nobody pays for a new one."""
+    skip = {r.id for r in ruleset.rules if r.rule_def.pack in PACKS_NOT_IN_HEALTH}
+    return report.model_copy(update={"errors": [e for e in report.errors if e.rule_id not in skip]})
 
 
 def draft_findings(

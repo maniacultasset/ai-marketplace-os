@@ -76,6 +76,8 @@ OPEN: Final = "open"
 # them; Home's tiles, the needs-you count and the display state never count them, so a health
 # mirror row (and, v2-4 D8, a monitor row) changes nothing a V1 seller already sees.
 INERT_ISSUE_SOURCES: Final = frozenset({"health", "monitor"})
+# V2 week 2 T66: the monitor row that records a difference the seller accepted (`services.sent_kept`)
+KEPT_FIELD: Final = "sent_kept"
 # Kuinn's own checks: each covers the current version whole and closes what it no longer finds
 OWN_CHECKS: Final = ("rules_engine", "vision_model", "schema")
 # SI11 (CP-D4): the dry run's rows (`services.issues.PREVIEW_SUFFIX`); `|` is not a LIKE wildcard
@@ -136,7 +138,8 @@ def format_missing() -> ColumnElement[bool]:
 
 def issue_in_inbox() -> ColumnElement[bool]:
     """An issue the Inbox lists: not one of an archived listing (its product was deleted), nor a
-    missing marketplace format (`format_missing`). The one definition of the Issues list, its
+    missing marketplace format (`format_missing`), nor the record of an accepted difference
+    (`KEPT_FIELD`: an answer of the seller, not a problem). The one definition of the Issues list, its
     count and the Home summary's (client pass 2, B16)."""
     archived = exists(
         select(Listing.id)
@@ -147,7 +150,7 @@ def issue_in_inbox() -> ColumnElement[bool]:
         )
         .correlate_except(Listing)  # a caller may join listings itself
     )
-    return and_(~archived, not_(format_missing()))
+    return and_(~archived, not_(format_missing()), ListingIssue.field_path != KEPT_FIELD)
 
 
 def waits_on_open_question() -> ColumnElement[bool]:

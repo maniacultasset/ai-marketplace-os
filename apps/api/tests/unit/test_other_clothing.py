@@ -86,7 +86,7 @@ def test_the_rules_are_the_tshirt_text_rules_without_required_attributes(marketp
         ]
 
     mine = _rule_set(marketplace)
-    assert len(mine["rules"]) == {"amazon": 12, "flipkart": 8}[marketplace]
+    assert len(mine["rules"]) == {"amazon": 19, "flipkart": 8}[marketplace]
     assert text_rules(mine) == text_rules(_rule_set(marketplace, "tshirts"))
     assert len(text_rules(mine)) == len(mine["rules"])
 

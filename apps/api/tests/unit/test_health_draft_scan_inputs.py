@@ -29,6 +29,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
 from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.health import CheckDef, DimensionDef
+from tests.unit.rules_engine.test_amazon_text_rules import resolved
 
 LISTING = uuid.UUID("00000000-0000-4000-8000-0000000000a1")
 VERSION = uuid.UUID("00000000-0000-4000-8000-0000000000a2")
@@ -176,7 +177,7 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["canonicals"].append(canonical)
         if isinstance(state["rules"], Exception):
             raise state["rules"]
-        return type("C", (), {"report": state["rules"]})()
+        return type("C", (), {"report": state["rules"], "ruleset": resolved(KURTA)})()
 
     async def fake_schemas(uow: Any, **kw: Any) -> tuple[Any, None]:
         return state["schema"], None
@@ -193,6 +194,20 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _found(inputs: Any) -> dict[str, Any]:
     return {f.check_id: f for f in inputs.finding_set.findings}
+
+
+async def test_a_draft_scan_leaves_out_the_rules_a_live_scan_does(patched: dict[str, Any]) -> None:
+    """The new Amazon text rules stay with the draft's own checks: a scan that scored them would
+    change what every stored scan of a draft sent, and ask its seller for a new paid one."""
+    uow = _Uow()
+    before = await draft_scan_inputs(uow, LISTING, VERSION)  # type: ignore[arg-type]
+    (aim,) = [r for r in resolved(KURTA).rules if r.rule_def.pack == "title_target"]
+    patched["rules"] = _report(
+        _item(ErrorCode.FIELD_TOO_LONG, "content.title").model_copy(update={"rule_id": aim.id})
+    )
+    after = await draft_scan_inputs(uow, LISTING, VERSION)  # type: ignore[arg-type]
+    assert before is not None and after is not None
+    assert after.finding_set == before.finding_set
 
 
 async def test_draft_inputs(patched: dict[str, Any]) -> None:

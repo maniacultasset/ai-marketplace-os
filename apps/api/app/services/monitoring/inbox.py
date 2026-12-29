@@ -13,6 +13,7 @@ Kuinn listings only. An event opens a row:
 | `amazon_title_changed` (T53) | `CONTENT_DRIFT` | warning | `amazon_title` |
 | `amazon_image_changed` (T53), once out of `TIMELINE_ONLY` | `CONTENT_DRIFT` | warning | `amazon_main_image` |
 | `fact_lost` (T51) | `CONTENT_DRIFT` | warning | the fact's own field (`FACT_FIELDS`) |
+| none: what was sent is not what Amazon shows (T61, `services.sent_alerts`) | `CONTENT_DRIFT` | warning | `sent_version` |
 | `score_drop` (the score-drop rule) | `HEALTH_SCORE_DROP` | warning | `listing` |
 
 Every other event (a `marketplace_error`; Medium and Low events) stays on the timeline. For a
@@ -50,6 +51,7 @@ never compared with an issue time; a close can come a day late, never early):
 - `CONTENT_DRIFT` on what Amazon itself shows (T53), `revalidated_clean`: by the same rule of the
   value from before; also a title that is the seller's own again; also, after an own publish, any
   value but the one the alert told (Amazon gives an image sent again a new address);
+- `CONTENT_DRIFT` on `sent_version` (T61): never here; `services.sent_alerts` opens and closes it;
 - `CONTENT_DRIFT` on any other field (`revalidated_clean`): (1) the fresh row's content
   equals the SKU's drift
   baseline (`compare.content_matches`; the baseline is the first row after the listing's last
@@ -61,6 +63,9 @@ never compared with an issue time; a close can come a day late, never early):
   (`facts.category`) names that type (the caller's `type_told`): one change, one alert. For the
   same reason such a drift opens nothing (`only_type_moved`). Nor does a shown title or image that
   only follows the seller's own value or the product number (T53, `events.follows_told_change`).
+  T66: a row from before our newest send (the caller's `unproven`) ends by none of (1) and (2): a
+  send alone puts nothing right, and the row the baseline is picked from can still show the old
+  text. `services.sent_alerts` closes it once a newer row shows what was sent.
 `HEALTH_SCORE_DROP` closes by the score-drop rule only (a fresh snapshot's scan).
 
 A SKU Amazon no longer finds (V2 week 2, T41) has no snapshot, so the pass cannot see it: the
@@ -114,6 +119,8 @@ __all__ = [
     "FACT_FIELDS",
     "MONITOR_CODE",
     "MONITOR_SOURCE",
+    "SENT_FIELD",
+    "SENT_TEXT",
     "SHOWN_FIELDS",
     "ListingRef",
     "OpenRow",
@@ -147,6 +154,8 @@ PRODUCT_TYPE_PATH: Final = "product_type"
 ASIN_FIELD: Final = "asin"
 SHOWN_FIELDS: Final = MappingProxyType({"title": "amazon_title", "image": "amazon_main_image"})
 """T53: a part of `SnapshotSide.shown` -> the field of its alert."""
+SENT_FIELD: Final = "sent_version"
+"""T61: the field of the one alert that says that the listing is not as it was sent."""
 # T51: fact (`registry.snapshot_fact_counts`) -> the field of its alert
 FACT_FIELDS: Final = MappingProxyType(
     {
@@ -163,6 +172,7 @@ FACT_FIELDS: Final = MappingProxyType(
 FIELD_CLASS: Final = MappingProxyType(
     {
         ASIN_FIELD: "marketplace_technical",
+        SENT_FIELD: "content_error",
         SHOWN_FIELDS["title"]: "content_error",
         SHOWN_FIELDS["image"]: "media_error",
         FACT_FIELDS["main_image"]: "media_error",
@@ -240,6 +250,10 @@ ACTION_TEXTS: Final = MappingProxyType(
 )
 ASIN_TEXT: Final = (
     "Amazon now shows this SKU under another product number (ASIN). Check the listing on Amazon."
+)
+SENT_TEXT: Final = (
+    "Amazon still shows this listing differently from what you sent. "
+    "Open the listing to see both side by side."
 )
 FACT_TEXTS: Final = MappingProxyType(
     {
@@ -621,13 +635,15 @@ def _drift_closes(
     published_at: datetime | None,
     *,
     type_told: bool = False,
+    unproven: bool = False,
 ) -> bool:
-    if baseline is not None and content_matches(baseline, fresh):
+    if not unproven and baseline is not None and content_matches(baseline, fresh):
         return True
     if type_told and baseline is not None and only_type_moved(differing_paths(baseline, fresh)):
         return True
     return (
-        published_at is not None
+        not unproven
+        and published_at is not None
         and published_at > row.last_seen_at
         and fresh.created_at > published_at
     )
@@ -651,9 +667,11 @@ def plan_closes(
     last_publish_at: Mapping[uuid.UUID, datetime],
     restored: Collection[AlertRef] = frozenset(),
     type_told: Collection[tuple[uuid.UUID, str]] = frozenset(),
+    unproven: Collection[uuid.UUID] = frozenset(),
 ) -> list[tuple[uuid.UUID, str]]:
     """`(issue_id, resolution)` of each open `monitor` row whose close condition holds on a
-    fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work."""
+    fresh snapshot (module docstring). `latest_by_sku` is read in the Inbox unit of work;
+    `unproven` names the content rows a comparison with what was sent has to end (T66)."""
     closes: list[tuple[uuid.UUID, str]] = []
     open_rows = list(open_rows)
     not_buyable = _not_buyable_keys(open_rows)
@@ -683,6 +701,7 @@ def plan_closes(
             baselines.get(sku),
             last_publish_at.get(row.listing_id),
             type_told=field == ATTRIBUTES_FIELD and (row.listing_id, sku) in type_told,
+            unproven=row.id in unproven,
         ):
             closes.append((row.id, REVALIDATED_CLEAN))
     return closes

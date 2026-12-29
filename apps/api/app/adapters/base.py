@@ -24,8 +24,8 @@ raw marketplace code and text (`ErrorItem.raw_code`, `message`).
   country, manufacturer, composition), keyed by product id in `AdapterListing.unit_facts`; they
   are reported at `facts.<key>` (`fact_paths`). `composition_text`, `money`, `locator_ok` and
   `nearest_values` are the pure helpers both adapters share. `party_secrets(listing)` lists the
-  manufacturer strings an issue text must never carry, and `issue_text` replaces any issue on a
-  manufacturer attribute with a fixed text (DPDP, `db/models/facts.py:88`).
+  manufacturer and packer strings an issue text must never carry, and `issue_text` replaces any
+  issue on an attribute that carries one of them with a fixed text (DPDP, `db/models/facts.py:88`).
 - SI8: `SellerFacts` also carry the style-owned identity facts (`brand_name`, `gender`,
   `style_number`; `STYLE_FACT_KEYS`), reported at `facts.<key>` for every role. `unit_images`
   is the one rule for which version images an item sends: a colour child sends its own
@@ -99,6 +99,8 @@ DIGEST_BYTES: Final = 32
 _EMPTY: Final[Mapping[Any, Any]] = MappingProxyType({})
 FACT_SPEC_KEYS: Final = ("country_of_origin", "fiber_composition", "manufacturer")
 """The seller facts an adapter maps through the template spec of the same canonical key."""
+COMPLIANCE_FACT_KEYS: Final = ("hsn_code", "packer")
+"""The seller facts an adapter sends only where the marketplace's stored definition has a field."""
 STYLE_FACT_KEYS: Final = ("brand_name", "gender", "style_number")
 """SI8: the style-owned identity facts every item answers for at `facts.<key>` (a child's are
 always its style's, `ck_products_style_owned`)."""
@@ -116,7 +118,7 @@ _PORT: Final = re.compile(r":[0-9]*$")
 @dataclass(frozen=True)
 class SellerFacts:
     """The seller's own factual values one item sends (SI2 design 2.1). Money is quantized to
-    0.01. `__repr__` leaves out the manufacturer address (DPDP, `db/models/facts.py:88`)."""
+    0.01. `__repr__` leaves out the party addresses (DPDP, `db/models/facts.py:88`)."""
 
     mrp: Decimal | None = None
     selling_price: Decimal | None = None
@@ -157,6 +159,11 @@ class SellerFacts:
     size_chart_unit: str | None = None
     size_chart_basis: str | None = None
     size_measures: Mapping[str, Decimal] = field(default_factory=lambda: _EMPTY)
+    # The seller's own HSN code and packer, never the suggested heading and never the manufacturer
+    # in the packer's place (`COMPLIANCE_FACT_KEYS`).
+    hsn_code: str | None = None
+    packer_name: str | None = None
+    packer_address: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -727,7 +734,7 @@ def unit_images(listing: AdapterListing, unit: AdapterItem) -> tuple[UnitImage, 
 def fact_paths(unit: AdapterItem) -> tuple[str, ...]:
     """The `facts.*` paths one item answers for: the compliance and style identity facts for
     every item, the price and package paths for a sellable one (standalone, child)."""
-    paths = {f"facts.{k}" for k in (*FACT_SPEC_KEYS, *STYLE_FACT_KEYS)}
+    paths = {f"facts.{k}" for k in (*FACT_SPEC_KEYS, *COMPLIANCE_FACT_KEYS, *STYLE_FACT_KEYS)}
     if unit.item_role != "parent":
         paths |= {*PRICE_PATHS, *PACKAGE_PATHS}
     return tuple(sorted(paths))
@@ -738,18 +745,31 @@ PARTY_REJECTED_MESSAGE: Final = "The manufacturer contact was rejected"
 """The fixed issue text for any marketplace issue on an attribute that carries the manufacturer
 contact: a reformatted echo (other separators or case) beats substring scrubbing, so the raw text
 stays only in the private raw response log (DPDP, `db/models/facts.py:88`)."""
+PACKER_PATH: Final = "facts.packer"
+PACKER_REJECTED_MESSAGE: Final = "The packer contact was rejected"
+_CONTACT_MESSAGES: Final = (
+    (PARTY_PATH, PARTY_REJECTED_MESSAGE),
+    (PACKER_PATH, PACKER_REJECTED_MESSAGE),
+)
 _PART_MIN: Final = 4  # shorter address parts ("IN", "GJ") would redact unrelated text
 _ADDRESS_SPLIT: Final = re.compile(r"\s*[,\n]\s*")
 
 
 def party_secrets(listing: AdapterListing) -> tuple[str, ...]:
-    """Every manufacturer string an issue text must never carry, longest first: each unit's
-    name, address and combined `"<name>, <address>"`, plus every run of consecutive address
+    """Every manufacturer and packer string an issue text must never carry, longest first: each
+    unit's name, address and combined `"<name>, <address>"`, plus every run of consecutive address
     parts (split on commas) of at least 4 characters, so a truncated echo is scrubbed too."""
     found: set[str] = set()
-    for facts in listing.unit_facts.values():
-        name = (facts.manufacturer_name or "").strip()
-        address = (facts.manufacturer_address or "").strip()
+    for raw_name, raw_address in (
+        party
+        for facts in listing.unit_facts.values()
+        for party in (
+            (facts.manufacturer_name, facts.manufacturer_address),
+            (facts.packer_name, facts.packer_address),
+        )
+    ):
+        name = (raw_name or "").strip()
+        address = (raw_address or "").strip()
         if address:
             found.add(address)
             parts = [p for p in _ADDRESS_SPLIT.split(address) if p]
@@ -792,10 +812,12 @@ def issue_text(
     parties: Sequence[str] = (),
 ) -> str:
     """The marketplace text to keep for one issue: `PARTY_REJECTED_MESSAGE` when any attribute
-    it names feeds `facts.manufacturer` (in scope or not), else `raw` with every loose echo of
-    the manufacturer strings (`parties`, from `party_secrets`) redacted, whatever it names."""
-    if any(PARTY_PATH in index.get(n, ()) for n in names):
-        return PARTY_REJECTED_MESSAGE
+    it names feeds `facts.manufacturer` (in scope or not), `PACKER_REJECTED_MESSAGE` for
+    `facts.packer`, else `raw` with every loose echo of the manufacturer and packer strings
+    (`parties`, from `party_secrets`) redacted, whatever it names."""
+    for path, message in _CONTACT_MESSAGES:
+        if any(path in index.get(n, ()) for n in names):
+            return message
     for pattern in party_patterns(parties):
         raw = pattern.sub(REDACTED, raw)
     return raw

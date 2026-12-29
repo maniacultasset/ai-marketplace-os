@@ -10,10 +10,14 @@
   and holds the manufacturer's address exactly as the marketplace payload does (DPDP note).
   SI8: `facts` also carry the brand, gender and style number, and `colour_images` maps each
   colour key to its image ids, so a brand, audience or child image change moves the sha256.
+  The HSN code and the packer's name and address are there only when the seller gave them.
+  V2 week 2 T60: `sent` is what the request carries per SKU (`registry.sent_record`; a photo by
+  its slot name, never a link), left out when it could not be recorded.
 - `write_snapshot` / `write_raw`: one object each under the tenant prefix of the submissions
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
   `raw_response_sha256`.
+- `read_sent`: the `sent` part of a stored snapshot.
 - `BufferedSink`: the adapter's `RawResponseSink`, buffering in memory until the call returns.
 """
 
@@ -27,11 +31,17 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from app.adapters.base import AdapterListing, SellerFacts, composition_text
-from app.adapters.storage import ObjectStorage, submissions_bucket
+from app.adapters.storage import (
+    ObjectStorage,
+    StorageNotFound,
+    StorageObjectTooLarge,
+    submissions_bucket,
+)
 
 SNAPSHOT_TYPE: Final = "application/json"
 RAW_TYPE: Final = "application/x-ndjson"
 RAW_BODY_MAX: Final = 256 * 1024
+SNAPSHOT_READ_MAX: Final = 16 * 1024 * 1024
 
 
 def snapshot_key(tenant_id: uuid.UUID, submission_id: uuid.UUID) -> str:
@@ -66,6 +76,16 @@ def _facts(item: AdapterListing) -> dict[str, Any]:
             "brand_name": f.brand_name,
             "gender": f.gender,
             "style_number": f.style_number,
+            # left out when not given, so every other listing keeps its sha256
+            **{
+                key: value
+                for key, value in (
+                    ("hsn_code", f.hsn_code),
+                    ("packer_name", f.packer_name),
+                    ("packer_address", f.packer_address),
+                )
+                if value is not None
+            },
         }
         for product_id, f in sorted(item.unit_facts.items(), key=lambda kv: str(kv[0]))
     }
@@ -77,6 +97,7 @@ def snapshot_bytes(
     operation: str,
     field_paths: Mapping[str, Sequence[str]] | None,
     image_tags: Mapping[uuid.UUID, str],
+    sent: Mapping[str, Any] | None = None,
 ) -> bytes:
     listing = item.listing.model_dump(mode="json")
     body: dict[str, Any] = {
@@ -120,6 +141,8 @@ def snapshot_bytes(
             ),
             key=lambda r: r["id"],
         )
+    if sent is not None:
+        body["sent"] = sent
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
@@ -129,6 +152,18 @@ async def write_snapshot(
     key = snapshot_key(tenant_id, submission_id)
     await storage.put(submissions_bucket(), key, data, SNAPSHOT_TYPE)
     return key, hashlib.sha256(data).digest()
+
+
+async def read_sent(storage: ObjectStorage, key: str) -> dict[str, Any] | None:
+    """T60: `{seller_sku: what was sent}` of the snapshot at `key`; None when it holds no such
+    record (an older send, a purged or unreadable file). A store that is down raises."""
+    try:
+        body = json.loads(await storage.get(submissions_bucket(), key, max_bytes=SNAPSHOT_READ_MAX))
+    except (StorageNotFound, StorageObjectTooLarge, ValueError):
+        return None
+    sent = body.get("sent") if isinstance(body, dict) else None
+    items = sent.get("items") if isinstance(sent, dict) else None
+    return items if isinstance(items, dict) else None
 
 
 @dataclass

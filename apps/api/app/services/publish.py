@@ -87,10 +87,14 @@ from app.services.publish_rules import (
     choose_justification,
     mode_for,
     publish_event,
+    resend_only,
+    resend_paths,
     resends_failed_only,
 )
+from app.services.resend_gate import require_sendable
 from app.services.review import adopted_changed, full_keywords
 from app.services.rules_loader import RuleLoadError
+from app.services.sent_answer import SentRefusedError
 from app.workers.payloads import PublishJobPayload, dump
 
 log = get_logger(__name__)
@@ -377,7 +381,8 @@ async def keywords_refusal(uow: TenantUnitOfWork, listing: Any, mode: Mode) -> E
     report = await full_keywords(uow, listing, version)
     if report is None or version is None:
         return None
-    sent = await adopted_changed(uow, listing, version)
+    again = resend_paths(getattr(version, "changed_paths", None))  # T66: these fields only
+    sent = again or await adopted_changed(uow, listing, version)
     prev = await uow.submissions.last_for_version(listing.id, version.id)
     if prev is not None and resends_failed_only(
         mode,
@@ -407,6 +412,19 @@ async def require_keywords(uow: TenantUnitOfWork, listing: Any, mode: Mode = "pu
         raise Refused(ErrorCode.VALIDATION_FAILED, report=report)
 
 
+async def require_resend(uow: TenantUnitOfWork, listing: Any) -> None:
+    """V2 week 2 T66: a send again was allowed when it was asked for; it is asked again now.
+    The automatic resend (`resolution.run`) asks it too."""
+    version = await uow.listing_versions.get(listing.id, listing.approved_version_id)
+    only = resend_only(getattr(version, "changed_paths", None))
+    if not only or version is None:
+        return
+    try:
+        await require_sendable(uow, listing, only, copy_id=version.id)
+    except SentRefusedError as exc:
+        raise Refused(exc.code, message=exc.message) from None
+
+
 async def plan_publish(
     uow: TenantUnitOfWork, listing: Any, *, retry_fields_only: bool = False
 ) -> Plan:
@@ -423,6 +441,7 @@ async def plan_publish(
     await _account(uow, listing)
     await _require_mrp(uow, listing)
     await require_keywords(uow, listing)
+    await require_resend(uow, listing)
     parent = (
         await uow.listings.latest_job_id(listing.id, JobKind.LISTING_PUBLISH)
         if event != "publish"

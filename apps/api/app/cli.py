@@ -215,12 +215,13 @@ eligible, 5 STOP).
 | bad arguments (argparse)             | stderr | 2    |
 | no such tenant                       | stderr | 4    |
 
-`ops catalog-fields --tenant-slug S --account ID (--asin ASIN | --sku SKU) ... --confirm` (V2
-week 2 T01; docs/runbooks/DEPLOY-GCP.md) counts which fields the marketplace fills in its
-catalogue, offer, price and listing answers for 1 to 20 given products. It resolves the slug and
-replaces this process with `python -m app.workers.catalog_fields` (`os.execv`), which holds every
-guard: GET only, a hard cap on calls printed before the first one, counts and field names only,
-no answer stored. It runs only with `--account` and `--confirm`. No prod job runs it.
+`ops catalog-fields --tenant-slug S --account ID (--word W | --asin ASIN | --sku SKU) ...
+--confirm` (V2 week 2 T01; docs/runbooks/AMAZON-FILL-COUNT.md) counts which fields the marketplace
+fills in its catalogue, offer, price and listing answers for the products 1 to 4 search words find
+or for given ones, at most 20. It resolves the slug and replaces this process with
+`python -m app.workers.catalog_fields` (`os.execv`), which holds every guard: GET only, a hard cap
+on calls printed before the first one, counts and field names only, no answer stored. It runs only
+with `--account` and `--confirm`. No scheduled job runs it.
 
 | outcome                              | stream | exit |
 |--------------------------------------|--------|------|
@@ -1450,10 +1451,11 @@ def run_amazon_preview(args: argparse.Namespace) -> int:
 
 
 def catalog_fields_argv(args: argparse.Namespace, tenant_id: uuid.UUID) -> list[str]:
-    """The catalog fields report's command line. A product is one `--name=value` word, so a SKU
-    that starts with a dash stays a value."""
+    """The catalog fields report's command line. Each value is one `--name=value` argument, so a
+    search word or a SKU that starts with a dash stays a value."""
     argv = [sys.executable, "-m", CATALOG_FIELDS_MODULE, "--tenant-id", str(tenant_id)]
     argv += ["--account", str(args.account)]
+    argv += [f"--word={word}" for word in args.word]
     argv += [f"--asin={asin}" for asin in args.asin]
     argv += [f"--sku={sku}" for sku in args.sku]
     if args.confirm:
@@ -3133,6 +3135,7 @@ def build_parser() -> argparse.ArgumentParser:
     fields.add_argument(
         "--account", type=uuid.UUID, required=True, help="the id of the tenant's Amazon account"
     )
+    fields.add_argument("--word", action="append", default=[], help="search words, up to 4 times")
     fields.add_argument("--asin", type=_asin, action="append", default=[], help="a product page")
     fields.add_argument("--sku", action="append", default=[], help="the account's own listing")
     fields.add_argument(

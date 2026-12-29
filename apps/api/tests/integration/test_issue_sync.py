@@ -45,8 +45,10 @@ async def test_issue_sync_from_generation_recheck(gen_world: GenWorld) -> None:
     made = await _blocked(gen_world)
     rows = _issues(gen_world, made.listing_id)
     assert rows, "the re-check's blocking item opens an issue"
-    issue = rows[0]
-    assert issue["status"] == "open" and issue["severity"] == "error"
+    # a title over the 200 limit is over the 75 aim too: the limit blocks, the aim warns
+    [issue] = [r for r in rows if r["severity"] == "error"]
+    assert [r["severity"] for r in rows if r is not issue] == ["warning"]
+    assert issue["status"] == "open"
     assert issue["listing_version_id"] == made.version_id
     assert issue["job_id"] == made.job_id
     run = gen_world.scalar(

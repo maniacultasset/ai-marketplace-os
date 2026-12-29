@@ -144,6 +144,9 @@ from app.api.v1.schemas.monitoring import (
     MonitoringAlertOut,
     MonitoringAlertPage,
     MonitoringListingPage,
+    MonitoringSentKeptOut,
+    MonitoringSentOut,
+    MonitoringSentResentOut,
     MonitoringTimelinePage,
 )
 from app.api.v1.schemas.photo_links import PhotoLinksRetryOut
@@ -598,6 +601,10 @@ _FIX_ROLLBACK: Final = MappingProxyType(
         **_FIX_CREATE,
         409: tuple(c for c in _FIX_CREATE[409] if c is not E.LISTING_NOT_IN_KUINN),
     }
+)
+# T66: a difference that moved since is STALE_VERSION; one that cannot be kept says why
+_SENT_KEEP: Final = MappingProxyType(
+    {**_501, 409: (E.INVALID_STATUS_TRANSITION, E.LISTING_ARCHIVED)}
 )
 # v2-6: a keyword apply (the V1 edit refusals and an older keyword set), 501 while switched off
 _KEYWORD_APPLY: Final = MappingProxyType(
@@ -1267,6 +1274,22 @@ _ROWS: Final[tuple[Operation, ...]] = (
               200, MonitoringTimelinePage, "monitoring",
               "A listing's change events, newest first", "v2-4", path_id="listing_id",
               query=("limit", "cursor"), extra_codes=_501, action=A.TENANT_READ),
+    # V2 week 2 T61
+    Operation("monitoring_listing_sent", "GET", "/monitoring/listings/{listing_id}/sent", 200,
+              MonitoringSentOut, "monitoring",
+              "What was sent beside what the marketplace shows", "v2-4", path_id="listing_id",
+              extra_codes=_501, action=A.TENANT_READ),
+    # V2 week 2 T66: the seller answers a difference. A send again writes a version for approval
+    Operation("monitoring_listing_sent_resend", "POST",
+              "/monitoring/listings/{listing_id}/sent/resend", 200, MonitoringSentResentOut,
+              "monitoring", "Ask to send the last version again for a difference (nothing is sent)",
+              "v2-4", path_id="listing_id", has_body=True, idempotency=True,
+              conflict_code=E.STALE_VERSION, extra_codes=_KEYWORD_APPLY, action=A.LISTING_EDIT),
+    Operation("monitoring_listing_sent_keep", "POST", "/monitoring/listings/{listing_id}/sent/keep",
+              200, MonitoringSentKeptOut, "monitoring",
+              "Keep the marketplace's version of a difference", "v2-4", path_id="listing_id",
+              has_body=True, idempotency=True, conflict_code=E.STALE_VERSION,
+              extra_codes=_SENT_KEEP, action=A.LISTING_APPROVE),
     # ---- V2 (v2-2): bulk listing; 501 while the V2 switch is off for the caller's tenant ----
     # B15: one XLSX parse per tenant at a time (429); nothing is stored, so not idempotent
     Operation("imports_sheet_read", "POST", "/imports/sheet-read", 200, SheetRead, "imports",

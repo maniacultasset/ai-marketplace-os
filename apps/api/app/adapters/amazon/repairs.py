@@ -3,8 +3,8 @@
 
 `propose(listing, unit, item, attribute, ctx)` returns at most one `Repair` per issue, from a
 closed rule list, or None. A repair changes one marketplace attribute's value and never the
-listing's content or a seller fact: text, keywords, price, MRP and the manufacturer are refused
-whatever the rule (`REFUSED_ATTRIBUTES`; the user's resend rule: only non-content fixes resend
+listing's content or a seller fact: text, keywords, price, MRP, the parties and the HSN code are
+refused whatever the rule (`REFUSED_ATTRIBUTES`; the user's resend rule: only non-content fixes resend
 on their own).
 
 - `enum_fold`: the sent value folds (NFKC, strip, casefold, collapsed spaces) to exactly one value
@@ -62,6 +62,7 @@ REFUSED_ATTRIBUTES: Final = frozenset(
         c.OFFER_ATTRIBUTE,
         c.CONDITION_ATTRIBUTE,
         c.MANUFACTURER_CONTACT,
+        *c.COMPLIANCE_ATTRIBUTES,
         "manufacturer",
         *c.VARIATION_ATTRIBUTES,
     }

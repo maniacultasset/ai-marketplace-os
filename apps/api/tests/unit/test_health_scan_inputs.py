@@ -303,6 +303,46 @@ def test_rules_view_runs_the_real_engine_on_stored_content() -> None:
     assert ok is not None and not ok.blocking
 
 
+def test_a_live_listing_is_not_judged_by_the_rules_added_on_28_december() -> None:
+    """The rows read on 28 December (`PACKS_NOT_IN_HEALTH`) stay out of a live listing's report: it
+    was published before them and nothing rewrites it. A draft with the same text is judged by
+    them, and an older rule still counts on a live one."""
+    from app.services.rules_engine import evaluate
+    from tests.rules_engine_builders import listing as draft
+    from tests.unit.rules_engine.test_amazon_text_rules import hits, resolved
+
+    text = {
+        "title": "Cotton kurta! " + "soft and airy " * 7 + "for women",
+        "bullets": ["\u2705 eco-friendly and anti-bacterial, money back"],
+        "description": "A navy kurta.",
+    }
+    assert 75 < len(text["title"]) < 200
+    rules = LoadedRules(ruleset=resolved(KURTA), template=None)
+
+    def live(**over: Any) -> ErrorReport:
+        attributes = {
+            "color": "navy", "fabric_type": "cotton", "style": "A-Line",
+            "certifications": ["GOTS"], "performance_claims": ["anti-bacterial"],
+        }  # fmt: skip
+        stored = HealthListing(
+            source="live_snapshot",
+            marketplace="amazon",
+            backend_terms=["B0ABCD1234"],
+            attributes=attributes,
+            **{**text, **over},
+        )
+        view = rules_view(stored, marketplace="amazon", category=KURTA, rules=rules)
+        assert view is not None
+        return view
+
+    assert [e.message for e in live().errors] == []
+    assert {pack for _field, pack, _severity in hits(content=text)} == {
+        "title_target", "title_symbols", "bullet_claims", "bullet_refund", "bullet_emoji",
+    }  # fmt: skip
+    assert evaluate(draft(content=text), rules.ruleset).blocking
+    assert [e.field for e in live(title="a" * 201).blocking] == ["content.title"]
+
+
 async def test_a_missing_capability_makes_its_checks_no_data(patched: dict[str, Any]) -> None:
     """Week 1 item 6 (DOC:335): with no `read_issues` cell, C02 is not measured (no_data with
     the matrix's reason), never scored from the stored issues; C01 still scores."""

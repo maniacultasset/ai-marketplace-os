@@ -78,6 +78,7 @@ def sellable_names() -> tuple[str, ...]:
         c.OFFER_ATTRIBUTE,
         c.CONDITION_ATTRIBUTE,
         c.MANUFACTURER_CONTACT,
+        *sorted(c.COMPLIANCE_ATTRIBUTES),  # each only where the definition declares it
         c.EXTERNAL_ID_ATTRIBUTE,  # SI5 B2: the barcode or the exemption
         c.EXEMPTION_ATTRIBUTE,
         c.PACKAGE_DIMENSIONS,  # client item 15: the packed box
@@ -99,7 +100,8 @@ def sizing_names() -> tuple[str, ...]:
 def blankable_names() -> tuple[str, ...]:
     """The names sent only when the listing has something for them, with no error of our own when
     it has not: keywords, extra photos, a family's attributes, the package (a warning only), the
-    sizing names, and the barcode or its exemption (one of the two, so either can be missing).
+    sizing names, the HSN code and the packer, and the barcode or its exemption (one of the two,
+    so either can be missing).
     Bullets are not here: a listing always has at least one."""
     return (
         c.KEYWORD_ATTRIBUTE,
@@ -109,6 +111,8 @@ def blankable_names() -> tuple[str, ...]:
         c.PACKAGE_WEIGHT,
         c.EXTERNAL_ID_ATTRIBUTE,
         c.EXEMPTION_ATTRIBUTE,
+        c.PACKER_CONTACT,
+        c.EXTERNAL_PRODUCT_INFORMATION,
         *sizing_names(),
     )
 
@@ -379,7 +383,8 @@ def _align_class(name: str, template: CategoryTemplate, product_type: str) -> Al
         return "seller_field"
     if name in blankable_names():
         return "seller_optional"
-    if name == c.MANUFACTURER_CONTACT and "manufacturer" not in mapped:
+    contacts = (c.MANUFACTURER_CONTACT, c.RTIP_MANUFACTURER_CONTACT)
+    if name in contacts and "manufacturer" not in mapped:
         return "unfed"  # sent only along with the template's manufacturer field
     node = (template.external_category_id or "").strip()
     if name in believed_names() or (

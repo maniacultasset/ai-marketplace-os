@@ -109,9 +109,11 @@ SELECT k.tenant_id, k.marketplace,
   FROM (SELECT tenant_id, marketplace FROM gen
         UNION SELECT tenant_id, marketplace FROM approved) k
  ORDER BY k.tenant_id, k.marketplace"""  # noqa: S608
+    # V2 week 2 T66: a send again changes no text (`services.publish_rules.RESEND`)
     fields = base + f"""
 SELECT path, count(*) AS n
   FROM (SELECT unnest(c.changed_paths) AS path FROM chain c WHERE c.origin = 'edit') e
+ WHERE left(path, 7) <> 'resend|'
  GROUP BY path
  ORDER BY n DESC, path
  LIMIT {MAX_EDITED_FIELDS}"""  # noqa: S608

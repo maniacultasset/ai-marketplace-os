@@ -10,6 +10,7 @@ keep the approve from finding a usable run. A text error inside the edit still b
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
@@ -135,6 +136,13 @@ async def test_an_adopted_text_edit_skips_unsent_facts_and_publishes_one_patch(
     assert tuple(per_sku[sku]) == ("content.title",), per_sku
     listing = pub.listing(listing_id)
     assert listing["status"] == "published" and listing["published_version_id"] == new_version
+    # V2 week 2 T60: the record of the send holds the patched text alone
+    from app.adapters.storage import get_storage, submissions_bucket
+
+    key = pub.submissions(listing_id)[-1]["payload_storage_key"]
+    record = json.loads(await get_storage().get(submissions_bucket(), key))["sent"]["items"]
+    assert {s: set(one["attributes"]) for s, one in record.items()} == {sku: {"item_name"}}
+    assert record[sku]["images"] == []
 
 
 async def test_an_adopted_edit_still_blocks_on_an_error_in_its_own_text(

@@ -75,7 +75,7 @@ def _loaded(deferred: bool, listing: Any = None) -> Any:
         published=None,
         product={},
         report=object(),
-        rules=types.SimpleNamespace(template_id=None),
+        rules=types.SimpleNamespace(template_id=None, ruleset=types.SimpleNamespace(rules=[])),
         family=(object(), object()),
         rejections=(),
         created_by=uuid.uuid4(),

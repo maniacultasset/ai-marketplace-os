@@ -29,6 +29,10 @@ Amazon account, on the `scan` queue.
    watched read (V2 week 2 T40: an edited, refused or blocked listing) opens and closes alerts
    like any other, but its change is never re-scored.
 
+After that transaction, `services.sent_alerts.check_account` (V2 week 2 T61) compares what the seller
+sent with the newest reads, in units of work of its own; its failure is logged and leaves the pass
+as it is. It also ends the content alerts from before our newest send (T66, `_unproven`).
+
 The pass never writes `agent_runs` (the scans it enqueues tag their own, feature `health_scan`).
 One transaction: a failure rolls the pass back and the retry repeats it (opens dedupe by key,
 closes are compare-and-set, a live scan is returned, not queued again).
@@ -40,6 +44,7 @@ closes are compare-and-set, a live scan is returned, not queued again).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from collections import Counter
@@ -66,6 +71,7 @@ from app.core.logging import get_logger
 from app.repositories.jobs import MONITOR_ENTITY, MONITOR_PENDING, MONITOR_WATERMARK
 from app.repositories.listing_health import SnapshotEventRow, SnapshotSide
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
+from app.services import sent_alerts
 from app.services.budget import BudgetExceededError
 from app.services.listing_health.scans import ScanTargetIn, request_scans
 from app.services.monitoring.compare import ATTRIBUTE_PREFIX, differing_paths
@@ -130,6 +136,8 @@ __all__ = ["ACCOUNT_INACTIVE", "monitor_account", "monitor_job_key", "run_monito
 
 ACCOUNT_INACTIVE: Final = "account_inactive"
 ACTIVE: Final = "active"
+SENT_CHECK_MAX_S: Final[float] = 300
+"""T61: the most time the check of what was sent takes of the job's own limit."""
 WATCH_ORIGIN: Final = "monitor"
 """The `listing_snapshots.origin` of a watched read (`app.workers.status_sync`, T40)."""
 
@@ -431,6 +439,27 @@ async def _type_told(
     )
 
 
+async def _unproven(
+    uow: TenantUnitOfWork,
+    open_rows: Sequence[ListingIssue],
+    last_publish: Mapping[uuid.UUID, datetime],
+) -> frozenset[uuid.UUID]:
+    """T66: the open content alerts from before our newest send, which end only when a read shows
+    what was sent (`sent_alerts`). The sends are read only when there is such a row."""
+    asked = [
+        row
+        for row in open_rows
+        if row.error_code == ErrorCode.CONTENT_DRIFT.value
+        and field_from_key(row.dedupe_key) in CONTENT_FIELDS
+        and (sent := last_publish.get(row.listing_id)) is not None
+        and row.first_seen_at <= sent
+    ]
+    if not asked:
+        return frozenset()
+    sends = await uow.submissions.sends_of([row.listing_id for row in asked])
+    return frozenset(row.id for row in asked if row.listing_id in sends)
+
+
 async def monitor_account(
     uow: TenantUnitOfWork,
     *,
@@ -597,6 +626,7 @@ async def monitor_account(
         last_publish_at=last_publish,
         restored=restored,
         type_told=type_told,
+        unproven=await _unproven(uow, open_rows, last_publish),
     )
     closed = await apply_closes(uow, closes)
     await apply_texts(uow, plan_texts(open_rows, latest_by_sku=latest))
@@ -674,6 +704,25 @@ async def monitor_account(
     }
 
 
+async def _sent_alerts(ctx: JobContext, account_id: uuid.UUID, marketplace: str) -> dict[str, Any]:
+    """T61, after the pass (module docstring): the counts for the job's result."""
+    try:
+        async with asyncio.timeout(SENT_CHECK_MAX_S):
+            return await sent_alerts.check_account(
+                lambda: tenant_uow(ctx.tenant_id),
+                account_id=account_id,
+                marketplace=marketplace,
+                job_id=ctx.job_run_id,
+            )
+    except Exception as exc:  # the class only: the error could carry the brand's text
+        log.warning(
+            "monitor.sent_check_failed",
+            job_run_id=str(ctx.job_run_id),
+            error_class=type(exc).__name__,
+        )
+        return {"sent_check_failed": True}
+
+
 async def run_monitor_pass(ctx: JobContext) -> Outcome:
     """The pass body (module docstring)."""
     settings = get_settings()
@@ -696,6 +745,7 @@ async def run_monitor_pass(ctx: JobContext) -> Outcome:
             job_id=ctx.job_run_id,
             settings=settings,
         )
+    result |= await _sent_alerts(ctx, account.id, account.marketplace)
     log.info(
         "monitor.pass_done",
         job_run_id=str(ctx.job_run_id),
@@ -704,6 +754,8 @@ async def run_monitor_pass(ctx: JobContext) -> Outcome:
         inbox_closed=result["inbox_closed"],
         rescans_enqueued=result["rescans_enqueued"],
         skus_stale=result["skus_stale"],
+        sent_opened=result.get("sent_opened"),
+        sent_closed=result.get("sent_closed"),
     )
     return Outcome("succeeded", result)
 

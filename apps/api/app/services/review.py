@@ -98,6 +98,7 @@ from app.services.publish_rules import (
     adopted_patch_paths,
     adopted_removed_paths,
     blocks_adopted,
+    resend_paths,
 )
 from app.services.rules_engine import evaluate
 from app.services.rules_engine.text import limits_sent_keywords
@@ -259,7 +260,9 @@ async def adopted_changed(uow: Any, listing: Any, version: Any) -> frozenset[str
     read per listing, no switch read."""
     if not await is_adopted(uow, listing.id):
         return None
-    return await adopted_paths(uow, listing, previous_listing(listing, version))
+    paths = await adopted_paths(uow, listing, previous_listing(listing, version))
+    # T66: a send again has the published text, so its own difference is empty
+    return paths | resend_paths(getattr(version, "changed_paths", None))
 
 
 async def adopted_paths(

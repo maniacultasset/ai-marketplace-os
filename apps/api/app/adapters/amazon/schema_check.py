@@ -30,7 +30,8 @@ callable `prepare` is given (C6). The only module that imports `jsonschema_rs` (
   has the attribute (None: no usable schema); `members(schema, attribute)` is its entry's
   `items.properties` (member -> subschema) and `required_members` its `items.required`, so the
   mapping sends an attribute such as `apparel_size` or `item_dimensions` only in the shape and
-  with the values the definition accepts.
+  with the values the definition accepts. `fits(schema, attribute, entries)` is the definition's
+  own verdict on one attribute's value, `requires` whether an item without it is refused.
 """
 
 from __future__ import annotations
@@ -220,6 +221,25 @@ def required_members(schema: ProductTypeSchema | None, attribute: str) -> tuple[
     if handle is None or attribute not in handle.shapes:
         return ()
     return handle.shapes[attribute][1]
+
+
+def fits(schema: ProductTypeSchema | None, attribute: str, entries: list[dict[str, Any]]) -> bool:
+    """Whether the stored definition takes `entries` as the value of `attribute`; False when there
+    is no usable schema. What it says of the other attributes is not read."""
+    handle = _compiled(schema)
+    if handle is None:
+        return False
+    found, failed = _iter_errors(handle.validator, {attribute: entries})
+    return not failed and all(_attribute(problem) != attribute for problem in found)
+
+
+def requires(schema: ProductTypeSchema | None, attribute: str) -> bool:
+    """Whether the stored definition refuses an item without `attribute`."""
+    handle = _compiled(schema)
+    if handle is None:
+        return False
+    found, _ = _iter_errors(handle.validator, {})
+    return any(_attribute(problem) == attribute for problem in found)
 
 
 def value_max_length(schema: ProductTypeSchema | None, attribute: str) -> int | None:

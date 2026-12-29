@@ -172,7 +172,7 @@ from app.services.listing_health import report_fields as rf
 from app.services.listing_health.adopt import is_adopted
 from app.services.listing_health.base_scan import StaleScanError, base_truth
 from app.services.listing_health.builder import build_draft_health_listing
-from app.services.listing_health.findings import FindingSet, draft_findings
+from app.services.listing_health.findings import FindingSet, draft_findings, for_health
 from app.services.listing_health.fix_apply import apply_changes, changed_paths, content_digest
 from app.services.listing_health.fix_reasons import seller_reasons
 from app.services.listing_health.fix_rollback import (
@@ -695,7 +695,8 @@ async def market_findings(
             error=type(exc).__name__,
         )
         schema_report, stored = None, True
-    return draft_findings(rules_report, schema_report, defs=defs, schema_stored=stored)
+    scored = for_health(rules_report, loaded.rules.ruleset)
+    return draft_findings(scored, schema_report, defs=defs, schema_stored=stored)
 
 
 class _Unscored(JobFailed):

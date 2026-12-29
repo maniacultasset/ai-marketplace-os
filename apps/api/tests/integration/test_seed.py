@@ -546,7 +546,11 @@ async def test_seed_demo_listing_report_from_engine(superuser_conn: Conn) -> Non
     )
     expected = evaluate(listing, loaded.ruleset, template=pinned)
     assert ErrorReport.model_validate(row[2]) == expected
-    assert [e.error_code.value for e in expected.errors] == ["FIELD_TOO_LONG"]
+    # over the 200 limit, so over the 75 aim too: one error that blocks and one warning
+    assert [(e.error_code.value, e.severity.value) for e in expected.errors] == [
+        ("FIELD_TOO_LONG", "error"),
+        ("FIELD_TOO_LONG", "warning"),
+    ]
     assert (row[0], row[1], row[3]) == ("rules_engine", False, loaded.ruleset.rules_version)
     assert (row[4], row[5]) == (v1[0], 1)
     assert row[6] is not None and row[7] == version_id and row[8] == 1

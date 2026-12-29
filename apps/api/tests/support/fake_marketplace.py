@@ -76,7 +76,10 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   today. A GET that names `fulfillmentAvailability` adds the channels of `/__control spapi_stock
   {sku: [5, null]}` (sticky; null: a channel with no quantity). `/__control spapi_shown
   {sku: {title, image}}` (sticky) adds `itemName` and `mainImage` to the summary: what Amazon shows
-  a buyer, beside the seller's own attributes (none set: neither key, as today). `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
+  a buyer, beside the seller's own attributes (none set: neither key, as today). `/__control
+  spapi_edit {sku: {attribute: text|null}}` changes a stored item once, as a change made outside
+  Kuinn: the text of that attribute is another one (null: the attribute is gone) until the next
+  write of it. An item that is not stored stays unknown. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
   `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
   clears both knobs.
@@ -708,6 +711,9 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     shown = body.get("spapi_shown")
     if isinstance(shown, dict):
         state.spapi_shown.update({str(k): dict(v) for k, v in shown.items() if isinstance(v, dict)})
+    edits = body.get("spapi_edit")
+    if isinstance(edits, dict):
+        _edit_items(state, edits)
     enforcements = body.get("spapi_enforcement")
     if isinstance(enforcements, dict):
         state.spapi_enforcement.update(
@@ -734,6 +740,20 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     replies = body.get("spapi_preview_reply")
     if isinstance(replies, dict):
         state.spapi_preview_reply.update({k: str(v) for k, v in replies.items()})
+
+
+def _edit_items(state: FakeState, edits: dict[str, Any]) -> None:
+    """Change stored items as someone else would: a text keeps the entry it is in."""
+    for (_, sku), item in state.spapi_items.items():
+        named = edits.get(sku)
+        if not isinstance(named, dict):
+            continue
+        for name, text in named.items():
+            if text is None:
+                item["attributes"].pop(name, None)
+                continue
+            entry: dict[str, Any] = next(iter(item["attributes"].get(name) or []), {})
+            item["attributes"][name] = [{**entry, "value": str(text)}]
 
 
 def reset_prefix(state: FakeState, prefix: str) -> int:

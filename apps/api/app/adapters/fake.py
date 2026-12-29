@@ -246,7 +246,11 @@ class FakeAdapter(MarketplaceAdapter):
         facts = item.unit_facts.get(item.listing.product_id)
         if facts is None:
             return None
-        name = {"manufacturer": "manufacturer_name", "fiber_composition": "fiber_composition_text"}
+        name = {
+            "manufacturer": "manufacturer_name",
+            "packer": "packer_name",
+            "fiber_composition": "fiber_composition_text",
+        }
         value = getattr(facts, name.get(key, key), None)
         return None if value is None else str(value)
 
