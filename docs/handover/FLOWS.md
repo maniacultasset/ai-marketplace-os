@@ -1098,6 +1098,10 @@ sequenceDiagram
 How to read it: the worker writes a `pending` submission **before** it calls the marketplace, so a
 crash never sends twice. A pending row is resolved by reading the marketplace first.
 
+A first send that ends with no answer is looked for by itself, 5 and 15 minutes later, by two status
+reads. If a read finds every SKU, a publish job with `trigger = "read"` settles the send as
+`accepted`; that job only reads. If neither read finds it, the listing stays `failed` for a person.
+
 Outcomes of one attempt (`apps/api/app/services/publish_ledger.py`):
 
 | Marketplace answer | Submission | Listing | Job |

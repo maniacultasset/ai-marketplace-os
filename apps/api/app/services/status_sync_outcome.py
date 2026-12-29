@@ -42,6 +42,7 @@ from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.auto_fix.policy import fact_key
 from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
 from app.services.listing_health.mirror import close_marketplace_row
+from app.services.publish_outcome import after_look, unanswered
 from app.services.resolution import reassign
 from app.services.resolution.plan import PRICE_FACTS
 from app.services.resolution.reassign import CATEGORY_PATH
@@ -251,6 +252,12 @@ async def _missing_for(
     return {sku: GONE_AFTER if at is None else now - at for sku, at in since.items()}
 
 
+async def _waits_for_answer(uow: TenantUnitOfWork, listing: Any) -> bool:
+    if (listing.status, listing.status_reason) != ("failed", "publish_failed"):
+        return False
+    return await unanswered(uow, listing) is not None
+
+
 async def apply_sync(
     uow: TenantUnitOfWork, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Sequence[ItemRead]
 ) -> SyncDecision | None:
@@ -261,6 +268,10 @@ async def apply_sync(
         or listing.paused_at
         or listing.archived_at
     ):
+        return None
+    if await _waits_for_answer(uow, listing):
+        # a first send with no answer: this read only asks whether the marketplace has it
+        await after_look(uow, job_id, listing, found=all(r.state is not None for r in reads))
         return None
     published = listing.status == "published"  # read before any move (CP-D16)
     rows = {r.seller_sku: r for r in await uow.listing_items.for_listing(listing.id)}
@@ -448,6 +459,9 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
     if watched(listing):  # T40: a look that failed is tried again the next day, never counted
         if v2_feature_on("LISTING_HEALTH_ENABLED", job.tenant_id, get_settings()):
             await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
+        return
+    if await _waits_for_answer(uow, listing):  # the look failed: it counts, the next one is due
+        await after_look(uow, job.id, listing, found=False)
         return
     if listing.status != "published":
         return

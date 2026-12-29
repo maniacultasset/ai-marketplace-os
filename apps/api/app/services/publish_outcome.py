@@ -31,7 +31,11 @@ approval voided) after the Rules Engine re-check; nothing was sent.
 `job.status`, never on `outcome` (None on every path but success). A job that ended `failed`,
 `dead_letter` or `cancelled` while its listing is still `publishing` and it is the listing's
 newest publish job moves the listing to `failed/publish_failed` (a pending submission stays
-`pending`: the next publish reads before it retries, CP1 (c)).
+`pending`: the next publish reads before it retries, CP1 (c)). After a first send with no answer
+it plans two looks at the marketplace, 5 and 15 minutes later (`READ_AGAIN`), on the columns and
+the job of the status sync. A look that finds every SKU (`after_look`) enqueues a publish job that
+only reads (`trigger = "read"`), as only a publish job can settle the send; with none found twice
+the listing stays as it is, for a person. An update is not looked for: its item was there before.
 """
 
 from __future__ import annotations
@@ -46,8 +50,12 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorClass, ErrorSource, JobKind
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
+from app.core.config import get_settings
+from app.core.errors import DomainError
+from app.core.flags import publish_enabled
 from app.core.logging import get_logger
 from app.db.models.ops import JobRun
+from app.repositories.jobs import EnqueueSpec
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
@@ -55,11 +63,14 @@ from app.services.auto_fix.text import has_own_step, marketplace_step
 from app.services.issues import adapter_source, issue_items, sync_issues
 from app.services.listing_health.fixes import on_published as on_fix_published
 from app.services.publish_ledger import Decision, item_class
+from app.workers.payloads import PublishJobPayload, dump
 from app.workers.registry import Outcome
 
 log = get_logger(__name__)
 
 FIRST_POLL: Final = timedelta(minutes=2)
+READ_AGAIN: Final = (timedelta(minutes=5), timedelta(minutes=10))
+"""The gaps to the two looks after a first send with no answer: 5 and 15 minutes after it."""
 ENDED: Final = frozenset({"failed", "dead_letter", "cancelled"})
 BARCODE_PATH: Final = "facts.identifier"
 UNSENT_KEYS_LIKE: Final = f"%{BARCODE_PATH}|{ErrorCode.SUBMISSION_NOT_APPLIED.value}|%"
@@ -438,7 +449,77 @@ async def _publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) 
         reason="publish_failed",
         actor=JobActor(job.id),
     )
+    uow = repositories_on(session, job.tenant_id)
+    if await unanswered(uow, listing) is not None:
+        only_read = (job.payload_json or {}).get("trigger") == "read"
+        await plan_look(uow, listing, listing.sync_poll_count if only_read else 0)
     log.info("publish.listing_failed", job_run_id=str(job.id), job_status=job.status)
+
+
+async def unanswered(uow: TenantUnitOfWork, listing: Any) -> Any | None:
+    """The open row of a first send (`create`) of the approved version that went out and had no
+    answer, or None."""
+    row = await uow.submissions.open_for_listing(listing.id)
+    if (
+        row is None
+        or row.outcome != "pending"
+        or row.operation != "create"
+        or row.sent_at is None
+        or row.listing_version_id != listing.approved_version_id
+        or listing.approved_version_id != listing.current_version_id
+    ):
+        return None
+    return row
+
+
+async def plan_look(uow: TenantUnitOfWork, listing: Any, made: int) -> None:
+    """The next look after `made` of them (`READ_AGAIN`); none after the last."""
+    gap = READ_AGAIN[made] if made < len(READ_AGAIN) else None
+    await uow.listings.set_columns(
+        listing.id, sync_poll_count=made, next_sync_at=None if gap is None else DbNow(gap)
+    )
+
+
+async def after_look(
+    uow: TenantUnitOfWork, job_id: uuid.UUID, listing: Any, *, found: bool
+) -> uuid.UUID | None:
+    """One look at a send with no answer is over (the caller holds the listing's lock and checked
+    `unanswered`): the next one is planned and, when every SKU was `found`, the job that settles
+    the send by reading is enqueued for the member who asked for it. Returns that job's id."""
+    row = await unanswered(uow, listing)
+    made = min(listing.sync_poll_count + 1, len(READ_AGAIN))
+    await plan_look(uow, listing, made)
+    if row is None or not found or not publish_enabled(listing.marketplace, get_settings()):
+        return None
+    owner = await uow.job_runs.get_by_id(row.job_id)
+    if owner is None or owner.created_by is None:
+        return None
+    payload = PublishJobPayload(
+        listing_id=listing.id, listing_version_id=row.listing_version_id, trigger="read"
+    )
+    spec = EnqueueSpec(
+        kind=JobKind.LISTING_PUBLISH,
+        entity_type="listing",
+        entity_id=listing.id,
+        listing_id=listing.id,
+        created_by=owner.created_by,
+        payload=dump(payload),
+    )
+    try:
+        async with uow.session.begin_nested():
+            enqueued = await uow.job_runs.enqueue(spec)
+            await uow.listings.move(
+                listing, to="publishing", event="auto_resubmit", actor=JobActor(job_id)
+            )
+    except DomainError as exc:  # another job has the listing, or a refusal stands: a person's step
+        log.info(
+            "publish.look_not_settled", listing_id=str(listing.id), error_class=type(exc).__name__
+        )
+        return None
+    log.info(
+        "publish.look_found", listing_id=str(listing.id), job_run_id=str(enqueued.job.id), look=made
+    )
+    return enqueued.job.id
 
 
 async def on_publish_requeue(session: Any, old: JobRun, new: JobRun) -> None:

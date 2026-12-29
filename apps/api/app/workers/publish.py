@@ -20,6 +20,8 @@ listing is locked only in the short write-ahead transaction.
    An older version's row is never resent: found and Kuinn's → `accepted` (attempt 1 supersedes
    it), else `error SUBMISSION_NOT_APPLIED`; this version's attempt 1 follows. Once any version
    reached the marketplace, the next send is an `update`, never a `create`.
+   A job with `trigger = "read"` (Kuinn's own look, minutes after a send with no answer) does only
+   the first half of this step and ends (`_settle_sent`): it never reaches the steps below.
 3. **Pins, outside any transaction** (D9, C:48): the product's facts digest must equal the approve
    row's, and each sent image must be `passed`, carry a `content_hash` (NULL = never checked:
    refused) and re-hash to it (read capped at 10 MiB). A mismatch sends nothing, revalidates the
@@ -1174,7 +1176,8 @@ async def run_listing_publish(ctx: JobContext) -> Outcome:
             publishing_paused_report(prep.listing.marketplace),
             persist=_paused_audit(ctx, prep, payload.trigger),
         )
-    await _check_pins(ctx, prep)
+    if payload.trigger != "read":  # which sends nothing
+        await _check_pins(ctx, prep)
     sink = BufferedSink()
     try:
         # before the write-ahead row: a switched-off marketplace (S22 T21) writes and sends
@@ -1183,6 +1186,8 @@ async def run_listing_publish(ctx: JobContext) -> Outcome:
     except MarketplaceDisabled as exc:
         raise JobFailed(exc.report) from None
     try:
+        if payload.trigger == "read":
+            return await _settle_sent(ctx, prep, adapter)
         return await _publish(ctx, prep, payload, adapter, sink)
     finally:
         await _aclose(adapter)
@@ -1378,6 +1383,39 @@ async def _on_error(
     return _finish(attempt_ctx, decision)
 
 
+def _found_applied(ctx: JobContext, attempt_ctx: AttemptCtx) -> Outcome:
+    """A `create` with no answer whose every SKU a read found, and found to be Kuinn's."""
+    decision = Decision(
+        outcome="accepted",
+        job_status="succeeded",
+        listing_event="submission_accepted",
+        listing_to="published",
+    )
+    log.info("publish.read_found_applied", job_run_id=str(ctx.job_run_id))
+    return _finish(dataclasses.replace(attempt_ctx, create=True), decision)
+
+
+async def _settle_sent(ctx: JobContext, prep: Prepared, adapter: MarketplaceAdapter) -> Outcome:
+    """The whole of a `trigger = "read"` job: the first send that had no answer is `accepted` when
+    the marketplace has every SKU of it. Anything else ends the job with the row still `pending`,
+    for the next look or a person. Nothing is sent from here."""
+    row = prep.open_row
+    if (
+        row is not None
+        and row.listing_version_id == prep.version_id
+        and row.operation == "create"
+        and row.sent_at is not None
+    ):
+        item = _adapter_listing(
+            prep, image_refs={}, idempotency_key=row.idempotency_key, attempt=row.attempt
+        )
+        found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
+        if found and unsure is None:
+            own = row.job_id == ctx.job_run_id
+            return _found_applied(ctx, _ctx_for(ctx, prep, row.id, item, None, fence_job=own))
+    raise _fail(ErrorCode.SUBMISSION_NOT_APPLIED, "The marketplace does not show this send yet.")
+
+
 async def _resolve_open(
     ctx: JobContext,
     prep: Prepared,
@@ -1410,15 +1448,7 @@ async def _resolve_open(
             raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, unsure)
         if found:
             attempt_ctx = _ctx_for(ctx, prep, row.id, item, per_sku, fence_job=own)
-            attempt_ctx = dataclasses.replace(attempt_ctx, create=True)
-            decision = Decision(
-                outcome="accepted",
-                job_status="succeeded",
-                listing_event="submission_accepted",
-                listing_to="published",
-            )
-            log.info("publish.read_found_applied", job_run_id=str(ctx.job_run_id))
-            return _finish(attempt_ctx, decision)
+            return _found_applied(ctx, attempt_ctx)
     if own or row.sent_at is None:
         # the same row and key, uncounted (T19): PUT/PATCH are idempotent (D8). v2-5 W2-A: an
         # adopted resend carries the diff again (inside the failed paths, if any); it is read
