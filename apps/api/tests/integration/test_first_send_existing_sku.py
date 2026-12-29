@@ -23,6 +23,7 @@ from .test_first_refusals import _committed_rows, _sku
 from .test_health_fix_publish import _make_import_rooted
 from .test_publish_identifiers import _family, _new_version
 from .test_publish_kill_switch import _fresh_settings, _switch
+from .test_publish_version_resolution import _apply_tasks
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["_fresh_settings", "amz"]
@@ -599,3 +600,42 @@ async def test_a_listing_brought_in_that_is_gone_gets_no_write(
     assert sku in words and "no longer on Amazon" in words, words
     assert amz.writes() == writes
     assert amz.pub.listing(made.listing_id)["published_version_id"] != made.version_id
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "task"),
+    [
+        (401, "AUTH_EXPIRED", "reconnect_account"),
+        (403, "ACCOUNT_PERMISSION_DENIED", "permission_decision"),
+    ],
+)
+async def test_a_refused_account_after_a_lost_answer_keeps_the_item_ours(
+    api: httpx.AsyncClient, amz: AmzWorld, wire: Wire, status: int, code: str, task: str
+) -> None:
+    made = await approved(amz.pub)
+    sku = _sku(amz.pub, made)
+    wire.lost = 1
+    job_id = await _start(api, amz, made)
+    assert await _run(job_id) == "retry"
+    amz.state.spapi_get[sku] = "gone"  # not shown yet
+    wire.fault = lambda r: httpx.Response(status, json={}) if r.method == "PUT" else None
+    assert await _run(job_id) == "ended"
+    listing = amz.pub.listing(made.listing_id)
+    assert (listing["status"], listing["status_reason"]) == (
+        "blocked",
+        "marketplace_action_required",
+    )
+    (sub,) = amz.pub.submissions(made.listing_id)
+    assert (sub["outcome"], sub["error_code"]) == ("error", "SUBMISSION_NOT_APPLIED")
+    assert sub["error_report_json"]["error_code"] == code  # the reason is kept
+    assert amz.pub.job(job_id)["error_code"] == code
+    assert amz.pub.rows(
+        "SELECT t.kind FROM listing_issues i JOIN human_tasks t ON t.id = i.human_task_id "
+        "WHERE i.job_id = %s",
+        [job_id],
+    ) == [(task,)]
+    _apply_tasks(amz.pub, job_id)
+    del amz.state.spapi_get[sku]
+    wire.fault = lambda _r: None
+    again = await _send(api, amz, made)
+    assert amz.pub.job(again)["status"] == "succeeded"
