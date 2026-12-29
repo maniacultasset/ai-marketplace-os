@@ -59,7 +59,9 @@ class TypedReads(Reads):
         self.types: dict[str, str] = {}
         inner = pw.fake.get_listing
 
-        async def get_listing(seller_sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
+        async def get_listing(
+            seller_sku: str, *, listing_id: uuid.UUID | None = None, with_snapshot: bool = False
+        ) -> Any:
             from app.adapters.error_map import ListingRead
 
             got = await inner(seller_sku, listing_id=listing_id)

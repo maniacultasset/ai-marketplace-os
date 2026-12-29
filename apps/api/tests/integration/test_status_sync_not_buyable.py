@@ -206,8 +206,10 @@ def _field_error(
 
     real = pub.fake.get_listing
 
-    async def get_listing(seller_sku: str, *, listing_id: uuid.UUID | None = None) -> Any:
-        got = await real(seller_sku, listing_id=listing_id)
+    async def get_listing(
+        seller_sku: str, *, listing_id: uuid.UUID | None = None, with_snapshot: bool = False
+    ) -> Any:
+        got = await real(seller_sku, listing_id=listing_id, with_snapshot=with_snapshot)
         if seller_sku != sku:
             return got
         error = _error("content.title")

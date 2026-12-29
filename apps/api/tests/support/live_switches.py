@@ -12,7 +12,10 @@ A whole run on the live set, with Amazon's own error list in place of a test's o
 
     PYTHONPATH=apps/api PYTEST_ADDOPTS="-p tests.support.live_switches" pytest <files>
 
-Without that option nothing here runs. A test that sets a switch itself still wins.
+Without that option nothing here runs. A test that sets a switch itself still wins. One set-up
+step differs from production: the test worlds make products without photos, so a photo or size
+chart that is missing altogether does not stop their approval (`test_photo_views_gate.py` tests
+that rule with real photo rows).
 """
 
 from __future__ import annotations
@@ -209,12 +212,13 @@ def amazon_error_rows() -> tuple[Any, ...]:
 
 
 @pytest.fixture(autouse=True)
-def _live_run(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _live_run(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The live switches, and Amazon's error list where a test world builds an adapter: the real
     adapter over the fake marketplace (which keeps its one made-up retry code) and `FakeAdapter`."""
     from app.adapters.error_map import ErrorMapper
     from app.adapters.fake import FakeAdapter
     from app.core.config import get_settings
+    from app.services import photo_views
     from tests.integration import failure_support
 
     apply_live_switches(monkeypatch)
@@ -228,5 +232,16 @@ def _live_run(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             self._map = ErrorMapper(amazon_error_rows())
 
     monkeypatch.setattr(FakeAdapter, "__init__", with_amazon_rows)
+    if "photo_views" not in request.node.nodeid:
+        every_finding = photo_views.findings
+
+        def without_missing_views(*args: Any, **kwargs: Any) -> tuple[Any, ...]:
+            return tuple(
+                f
+                for f in every_finding(*args, **kwargs)
+                if not (f.raw_code or "").startswith(photo_views.VIEW_RAW_PREFIX)
+            )
+
+        monkeypatch.setattr(photo_views, "findings", without_missing_views)
     yield
     get_settings.cache_clear()
