@@ -106,6 +106,18 @@ def test_a_retry_narrows_to_the_failed_paths_inside_the_diff() -> None:
     assert (plan.operation, plan.per_sku) == ("patch", {SKU: ("content.bullets",)})
 
 
+@pytest.mark.parametrize("name", [SKU, "NAMED-ANOTHER-WAY"])
+@pytest.mark.parametrize("beside", [(), ("facts.mrp",), ("content.title",)])
+def test_a_refusal_of_the_whole_item_sends_the_whole_diff_again(
+    name: str, beside: tuple[str, ...]
+) -> None:
+    """The approved change and nothing wider: no price, photo or fact."""
+    diff = ("content.bullets", "content.title")
+    prep = _prep(diff, retry_paths={name: (*beside, "listing")})
+    plan = publish._plan_new(CTX, prep, _payload("retry_fields"))
+    assert (plan.operation, plan.per_sku) == ("patch", {SKU: diff})
+
+
 def test_a_retry_whose_failed_paths_are_all_outside_the_diff_sends_nothing() -> None:
     prep = _prep(("content.title",), retry_paths={SKU: ("facts.mrp",)})
     with pytest.raises(JobFailed) as exc:

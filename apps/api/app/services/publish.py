@@ -61,6 +61,7 @@ from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from mkos_schemas.enums import ErrorSource, JobKind, JobState, RetryClass
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
+from app.adapters.base import whole_item
 from app.core.config import get_settings
 from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
 from app.core.flags import (
@@ -394,7 +395,8 @@ async def keywords_refusal(uow: TenantUnitOfWork, listing: Any, mode: Mode) -> E
     ):
         payload = await uow.field_results.retry_payload(listing.id, version.id)
         failed = frozenset(path for paths in payload.values() for path in paths)
-        if failed:
+        whole = any(whole_item(sku, paths) for sku, paths in payload.items())
+        if failed and not whole:  # a refusal that named no field sends all of it again
             sent = failed if sent is None else sent & failed
     if sent is None or any(blocks_adopted(item.field, sent) for item in report.blocking):
         return report

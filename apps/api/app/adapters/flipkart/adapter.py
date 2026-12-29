@@ -185,6 +185,8 @@ def _chunks(items: Sequence[MappedItem]) -> list[list[MappedItem]]:
 
 
 class FlipkartAdapter(MarketplaceAdapter):
+    makes_missing = True
+
     def __init__(
         self,
         client: FlipkartClient,

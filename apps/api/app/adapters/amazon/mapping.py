@@ -111,6 +111,7 @@ from app.adapters.base import (
     nearest_values,
     submitted_fields,
     unit_images,
+    whole_item,
 )
 from app.core.category_support import awaits_definition
 from app.services.rules_engine.text import enum_match, submitted_keywords
@@ -959,6 +960,12 @@ def expand_paths(
     return sorted(out)
 
 
+def asked_paths(one: MappedItem, paths: Sequence[str]) -> Sequence[str]:
+    """The fields a PATCH of `paths` is about: a refusal that named no field (`whole_item`) is
+    every field the item carries, as a full update sends it."""
+    return one.paths if whole_item(one.unit.seller_sku, paths) else paths
+
+
 @dataclass(frozen=True)
 class PatchChoice:
     """What a PATCH of some field paths sends for one item."""
@@ -980,7 +987,7 @@ def patch_choice(
     """The one rule of which attributes a PATCH of `paths` carries: the adapter sends them, and the
     record of what was sent (`sent.sent_record`) names the same ones."""
     own = item_index(index, one)
-    scope = expand_paths(paths, own, one.paths)
+    scope = expand_paths(asked_paths(one, paths), own, one.paths)
     blocked = {e.field: e for e in errors if e.field in scope}
     attributes = one.payload["attributes"]
     # SI11 (T10): a repaired attribute rides with its field path; a dropped one (`drop_locked`)

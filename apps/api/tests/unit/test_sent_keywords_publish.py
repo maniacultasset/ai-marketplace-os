@@ -123,7 +123,13 @@ async def test_an_open_attempt_is_not_sent_again_either() -> None:
 
 @pytest.mark.parametrize(
     ("failed", "refused"),
-    [(("content.title",), False), ((HIDDEN,), True), (("content.title", SEARCH), True)],
+    [
+        (("content.title",), False),
+        ((HIDDEN,), True),
+        (("content.title", SEARCH), True),
+        (("listing",), True),  # the whole item goes again, its keywords with it
+        (("content.title", "variants[SKU-1]"), True),
+    ],
 )
 async def test_a_field_retry_is_refused_only_when_a_keyword_field_failed(
     failed: tuple[str, ...], refused: bool
@@ -188,6 +194,30 @@ async def test_the_automatic_resend_asks_too(
     monkeypatch.setattr(resolution, "_on_marketplace", AsyncMock(return_value=False))
     row = _row(text, status="failed", status_reason="marketplace_rejected")
     uow = _world(text)
+    uow.session = SimpleNamespace(begin_nested=_Nested)
+    job: Any = SimpleNamespace(id=uuid.UUID(int=8))
+    assert (await resolution._auto_resubmit(uow, row, job) is not None) is queued
+    assert uow.job_runs.enqueue.await_count == uow.listings.move.await_count == int(queued)
+
+
+@pytest.mark.parametrize(
+    ("failed", "queued"),
+    [
+        (("attributes.color",), True),
+        (("listing",), False),
+        (("attributes.color", "listing"), False),
+    ],
+)
+async def test_a_whole_item_never_goes_again_by_itself(
+    monkeypatch: pytest.MonkeyPatch, failed: tuple[str, ...], queued: bool
+) -> None:
+    """A refusal that named no field: only a person sends the item again."""
+    owner = SimpleNamespace(created_by=uuid.UUID(int=1))
+    monkeypatch.setattr(resolution, "publish_enabled", lambda *_: True)
+    monkeypatch.setattr(resolution, "_previous_publish", AsyncMock(return_value=(None, owner)))
+    monkeypatch.setattr(resolution, "_on_marketplace", AsyncMock(return_value=True))
+    row = _row(FITS, status="failed", status_reason="publish_partial")
+    uow = _world(FITS, field_results__retry_payload=AsyncMock(return_value={"SKU-1": failed}))
     uow.session = SimpleNamespace(begin_nested=_Nested)
     job: Any = SimpleNamespace(id=uuid.UUID(int=8))
     assert (await resolution._auto_resubmit(uow, row, job) is not None) is queued

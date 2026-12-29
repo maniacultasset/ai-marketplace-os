@@ -69,6 +69,7 @@ def test_every_first_try_is_one_patch_of_the_chosen_fields(mode: str, applied: b
     [
         ({}, ("content.bullets", "content.title")),  # no word on any field
         ({SKU: ("content.bullets", "facts.mrp")}, ("content.bullets",)),
+        ({SKU: ("listing",)}, ("content.bullets", "content.title")),  # the item, no field named
     ],
 )
 @pytest.mark.parametrize("outcome", ["rejected", "partially_accepted", "error"])
@@ -84,6 +85,18 @@ def test_a_retry_stays_inside_the_chosen_fields(
     prep.prev = SimpleNamespace(id=uuid.uuid4(), operation="patch", outcome=outcome)
     plan = publish._plan_new(CTX, prep, _payload("retry_fields"))
     assert (plan.attempt, plan.operation, plan.per_sku) == (2, "patch", {SKU: sent})
+
+
+def test_a_refusal_of_one_whole_size_sends_nothing_of_the_others() -> None:
+    prep = _again(
+        {SKU: ("content.title",), "OTHER": ("content.title",)},
+        count=1,
+        justification="retryable_condition",
+        retry_paths={"OTHER": ("variants[OTHER]",)},
+    )
+    prep.prev = SimpleNamespace(id=uuid.uuid4(), operation="patch", outcome="rejected")
+    plan = publish._plan_new(CTX, prep, _payload("retry_fields"))
+    assert plan.per_sku == {"OTHER": ("content.title",)}
 
 
 def test_a_retry_of_another_field_sends_nothing() -> None:

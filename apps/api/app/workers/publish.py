@@ -39,7 +39,8 @@ listing is locked only in the short write-ahead transaction.
 taken up again is sent, each SKU of the send that the marketplace never accepted from Kuinn is read
 once (`_require_skus`; an adopted listing's SKU always, and nothing is sent when it is gone).
 Found: the seller already has it, so nothing is sent and no attempt counts. Not found: it is sent,
-and the snapshot notes it (`not_there`). No usable answer: the job is retried with no row. With no
+and the snapshot notes it (`not_there`); only the retry of a whole item the marketplace never took
+is not sent where an update cannot make it (`makes_missing`). No usable answer: the job is retried with no row. With no
 answer to a `create`, a SKU found later is Kuinn's only when that note names it; a send from before
 the note has none, so its item is never claimed and never sent again.
 
@@ -101,6 +102,7 @@ from app.adapters.base import (
     RawResponseSink,
     fact_paths,
     submitted_fields,
+    whole_item,
 )
 from app.adapters.registry import family_has_parent, repairer, sent_record
 from app.adapters.storage import (
@@ -746,6 +748,10 @@ SKU_GONE_MESSAGE: Final = (
     "The SKU {sku} is no longer on {name}, so nothing was sent. Check it in your {name} seller "
     "account."
 )
+SKU_NOT_MADE_MESSAGE: Final = (
+    "{name} never took the SKU {sku}, and an update cannot add it, so nothing was sent. Add it in "
+    "your {name} seller account, or ask Kuinn support."
+)
 
 
 def _sku_stop(prep: Prepared, code: ErrorCode, message: str, sku: str) -> JobFailed:
@@ -807,6 +813,9 @@ async def _require_skus(
             raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, message, sku)
         if step == "stop_gone":
             raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_GONE_MESSAGE, sku)
+        again = whole_item(sku, (per_sku or {}).get(sku, ()))
+        if again and not there and not adapter.makes_missing:
+            raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_NOT_MADE_MESSAGE, sku)
     return tuple(sku for sku, there in shown.items() if not there)
 
 
@@ -858,15 +867,23 @@ def _only_recorded(
 ) -> dict[str, tuple[str, ...]]:
     """v2-5 W2-A, T66: the paths a row that may send `only` answers for when it is only resolved,
     never sent: these paths (inside the failed ones, if any), never the whole item's image and
-    fact paths. Does not refuse, unlike `_only_per_sku`."""
+    fact paths. A refusal that named no field (`whole_item`) is about all of them, never more.
+    Does not refuse, unlike `_only_per_sku`."""
     if not narrow:
         return {sku: tuple(sorted(paths)) for sku, paths in only.items()}
     # an adopted listing has one item, whatever name the failed paths are kept under
-    every = {p for ps in narrow.values() for p in ps}
-    return {
-        sku: tuple(sorted(set(paths) & (every if prep.adopted else set(narrow.get(sku, ())))))
-        for sku, paths in only.items()
-    }
+    if prep.adopted:
+        every = {p for ps in narrow.values() for p in ps}
+        whole = any(whole_item(sku, ps) for sku, ps in narrow.items())
+        return {
+            sku: tuple(sorted(p for p in ps if whole or p in every)) for sku, ps in only.items()
+        }
+    out: dict[str, tuple[str, ...]] = {}
+    for sku, paths in only.items():
+        failed = narrow.get(sku, ())
+        whole = whole_item(sku, failed)
+        out[sku] = tuple(sorted(p for p in paths if whole or p in failed))
+    return out
 
 
 def _only_per_sku(

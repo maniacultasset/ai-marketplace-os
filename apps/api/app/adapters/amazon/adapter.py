@@ -73,6 +73,7 @@ from app.adapters.amazon.mapping import (
     DEFAULT_MARKETPLACE_ID,
     IMAGE_NAMES,
     MappedItem,
+    asked_paths,
     build,
     error,
     expand_paths,
@@ -119,6 +120,7 @@ from app.adapters.base import (
     issue_text,
     market_gate,
     party_secrets,
+    whole_item,
 )
 from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
@@ -614,7 +616,7 @@ class AmazonAdapter(MarketplaceAdapter):
         index = issue_index(item)
         by_sku = {m.unit.seller_sku: m for m in mapped}
         for sku, paths in per_sku.items():
-            unknown = [p for p in paths if p not in by_sku[sku].paths]
+            unknown = [p for p in paths if p not in by_sku[sku].paths and not whole_item(sku, [p])]
             if unknown:
                 raise ValueError("a field path this item does not carry")
         unmapped = any(e.error_code is ErrorCode.CATEGORY_NOT_MAPPED for e in errors)
@@ -649,7 +651,11 @@ class AmazonAdapter(MarketplaceAdapter):
                 results += [
                     self._skipped_item(
                         m.unit,
-                        expand_paths(per_sku[m.unit.seller_sku], item_index(index, m), m.paths),
+                        expand_paths(
+                            asked_paths(m, per_sku[m.unit.seller_sku]),
+                            item_index(index, m),
+                            m.paths,
+                        ),
                     )
                     for m in ordered[position + 1 :]
                 ]
@@ -667,6 +673,10 @@ class AmazonAdapter(MarketplaceAdapter):
             merged = {f.field: f for f in outcome.item.fields}
             for path, problem in blocked.items():
                 merged[path] = FieldResult(field=path, status="failed", error=problem)
+            if outcome.applied and "listing" not in merged:
+                # the item was taken: its older refusal is over, so no later retry sends it again
+                over = [p for p in per_sku[one.unit.seller_sku] if p not in scope]
+                merged.update({p: FieldResult(field=p, status="succeeded") for p in over})
             results.append(
                 outcome.item.model_copy(
                     update={"fields": sorted(merged.values(), key=lambda f: f.field)}
