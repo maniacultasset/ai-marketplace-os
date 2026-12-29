@@ -4187,7 +4187,7 @@ Content type `application/json`, required. Schema: `ProductCreate`.
 | `item.height_cm` | number or string or null | no |  |  |
 | `item.length_cm` | number or string or null | no |  |  |
 | `item.weight_g` | integer or null | no |  | min 1; max 2000000 |
-| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. |  |
+| `kept_photo_check` | string (uuid) or null | no | The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo. |  |
 | `manufacturer` | PartyIn or null | no | Only when it differs from the brand default. |  |
 | `manufacturer.address_line1` | string | yes |  | min length 1; max length 300 |
 | `manufacturer.address_line2` | string or null | no |  | min length 1; max length 300 |

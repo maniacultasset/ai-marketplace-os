@@ -326,6 +326,17 @@ async def test_an_answer_with_no_colour_moves_and_is_paid_once(
     assert len(_asked()) == 1
 
 
+async def test_a_colour_the_name_says_is_checked_and_paid_once(
+    images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _judged(monkeypatch, blue_jeans)
+    photo = put_photo(images_db, storage)
+    await _draft(api, images_db, photo, title="Magenta slim jeans", colour=None)
+    match = await _save(api, images_db, photo, title="Magenta slim jeans", colour=None)
+    assert (match["status"], match["colour"]) == ("mismatch", "magenta")
+    assert [r.colour for r in _asked()] == ["magenta"]
+
+
 async def test_a_colour_the_name_says_at_the_save_is_still_checked(
     images_db: JobWorld, api: httpx.AsyncClient, storage: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

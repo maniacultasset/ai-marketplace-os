@@ -16773,7 +16773,7 @@
                 "type": "null"
               }
             ],
-            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created.",
+            "description": "The `check_id` of `POST /catalog/photo-checks` whose question about the Front the seller answered with a keep: the photo stays kept on the product. One that is not about this photo, colour and type is left out, and the product is still created. A keep from before a colour was known also stands for a colour that fits the photo.",
             "title": "Kept Photo Check"
           },
           "manufacturer": {
