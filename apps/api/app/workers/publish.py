@@ -755,8 +755,8 @@ SKU_GONE_MESSAGE: Final = (
     "account."
 )
 SKU_NOT_MADE_MESSAGE: Final = (
-    "{name} never took the SKU {sku}, and an update cannot add it, so nothing was sent. Add it in "
-    "your {name} seller account, or ask Kuinn support."
+    "{name} never took the SKU {sku}, and an update cannot add it, so nothing was sent. Ask Kuinn "
+    "support."
 )
 
 
