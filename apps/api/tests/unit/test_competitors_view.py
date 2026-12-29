@@ -778,8 +778,12 @@ async def test_no_insights_without_items_or_without_the_product(gone: bool) -> N
     assert (await _research_view(uow))["comparables"]["insights"] is None
 
 
-async def test_the_documented_example_is_a_real_answer() -> None:
+async def test_the_documented_example_is_a_real_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.api.v1.examples import SUCCESS_EXAMPLES
+    from app.services import photo_views
+
+    # the example names the missing photos: it is the answer with the photo views on
+    monkeypatch.setattr(photo_views, "enabled", lambda: True)
 
     shown = SUCCESS_EXAMPLES["competitors_product_get"]["comparables"]
     read_at, told_at = "2026-12-18T09:30:00Z", "2026-12-18T09:00:00Z"
