@@ -210,6 +210,8 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
     async def live_account_task(
         self, account_id: uuid.UUID, kind: str, target_path: str
     ) -> uuid.UUID | None:
+        """The live account task at the target, taken FOR KEY SHARE (the lock the caller's link takes
+        anyway): a `cancel_if_closed` of it waits, or passes it by, until the caller commits."""
         stmt = (
             self._select()
             .where(
@@ -219,6 +221,7 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
                 HumanTask.status.in_(("open", "answered")),
             )
             .with_only_columns(HumanTask.id)
+            .with_for_update(read=True, key_share=True)
         )
         found: uuid.UUID | None = (await self.db.execute(stmt)).scalar_one_or_none()
         return found
@@ -233,7 +236,8 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
         expected_answer: dict[str, Any],
     ) -> uuid.UUID | None:
         """S21 CP8: one live account task per (account, kind, target), `resume_from='publish'`
-        (`ht_one_live_account`, ON CONFLICT DO NOTHING); returns the live task's id."""
+        (`ht_one_live_account`, ON CONFLICT DO NOTHING); returns the live task's id. If the task
+        ended between the insert and the read, both run once more."""
         stmt = (
             insert(HumanTask)
             .values(
@@ -248,8 +252,12 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
             )
             .on_conflict_do_nothing()
         )
-        await self.db.execute(stmt)
-        return await self.live_account_task(account_id, kind, target_path)
+        for _attempt in range(2):
+            await self.db.execute(stmt)
+            found = await self.live_account_task(account_id, kind, target_path)
+            if found is not None:
+                return found
+        return None
 
     # ---- SI4 A12: fact and image questions for the issue inbox ----
 
@@ -357,17 +365,18 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
         ).scalar_one()
         return created
 
-    async def cancel_if_closed(self, task_id: uuid.UUID) -> bool:
+    async def cancel_if_closed(self, task_id: uuid.UUID, *, wait: bool = True) -> bool:
         """Cancel a live task (`issues_closed`) once at least one issue links to it and none of
         its linked issues is open. A task no issue links to (another lane's photo task) is never
-        cancelled here. The row lock orders two closers, and an opener against a closer."""
+        cancelled here. The row lock orders two closers, and an opener against a closer; without
+        `wait` a task another transaction holds is left as it is."""
         from app.repositories.listing_issues import ListingIssueRepository
 
         stmt = (
             self._select()
             .where(HumanTask.id == task_id, HumanTask.status.in_(LIVE))
             .with_only_columns(HumanTask.id)
-            .with_for_update()
+            .with_for_update(skip_locked=not wait)
         )
         if (await self.db.execute(stmt)).scalar_one_or_none() is None:
             return False

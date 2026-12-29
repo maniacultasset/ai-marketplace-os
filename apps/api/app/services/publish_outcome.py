@@ -406,16 +406,19 @@ def refusal_report(code: ErrorCode, field: str, message: str, attempt: int = 1) 
 
 async def on_publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     """The publish terminal hook: the S21 move of a job that ended without a verdict, then SI11's
-    resolution entry (T13) for a listing the attempt left `failed` (in its own savepoint)."""
+    resolution entry (T13) for a listing the attempt left `failed` (in its own savepoint), and
+    the questions whose last issue the attempt closed."""
     await _publish_terminal(session, job, outcome)
     if job.listing_id is None:
         return
+    from app.services.issue_questions import close_settled_questions
     from app.services.resolution.run import resolve
 
     uow = repositories_on(session, job.tenant_id)
     listing = await uow.listings.get(job.listing_id)
     if listing is not None and listing.status == "failed":
         await resolve(uow, listing, entry="submission", job=job)
+    await close_settled_questions(uow, job.listing_id)
 
 
 async def _publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
