@@ -76,6 +76,11 @@ def test_each_result(name: str, says: dict[str, Any], want: str | None) -> None:
     [
         ("fabric", {"fabric_type": "100% Bamboo"}, "Bamboo T-Shirt for Men"),
         ("color", {"color": "Black, White"}, "Black and white tee"),
+        ("neck", {"neckline": "Polo"}, "Men's Polo T-Shirt"),
+        ("neck", {"neckline": "Polo Neck"}, "Navy polo tees for men"),
+        ("neck", {"neckline": "Collared"}, "Shirt with a collar"),
+        ("pattern", {"pattern": "Graphic Print"}, "Graphic printed tee"),
+        ("fit", {"fit": "Boxy Fit"}, "Boxy tee for men"),
     ],
 )
 def test_no_gap_when_the_text_says_it_in_other_words(
@@ -83,6 +88,23 @@ def test_no_gap_when_the_text_says_it_in_other_words(
 ) -> None:
     assert gaps([_shown(name)], _own(**says), text) == ()
     assert _result(name, _own(**says), "A tee for men") == "not_in_text"
+
+
+@pytest.mark.parametrize(
+    ("name", "says", "text"),
+    [
+        ("neck", {"neckline": "Polo"}, "Polo Assn round neck T-shirt"),  # a brand, not a neck
+        ("neck", {"neckline": "Collared"}, "Shirt without collar"),
+        ("neck", {"neckline": "Collared"}, "Round neck tee"),
+        ("pattern", {"pattern": "Graphic Print"}, "Floral printed tee"),
+        ("fit", {"fit": "Boxy Fit"}, "Not boxy, a slim fit tee"),
+        ("fit", {"fit": "Boxy Fit"}, "Regular fit tee"),
+    ],
+)
+def test_a_gap_stays_when_the_text_says_something_else(
+    name: str, says: dict[str, Any], text: str
+) -> None:
+    assert _result(name, _own(**says), text) == "not_in_text"
 
 
 def test_a_value_read_from_a_photo_is_asked_to_be_checked() -> None:

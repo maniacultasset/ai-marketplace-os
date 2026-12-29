@@ -5,7 +5,9 @@
   else alone needs its noun near it (`Fit: Slim`), a number of GSM its unit, and a mix all of its
   fabrics. A fabric the lists do not know is looked for without its shares and without `pure`. Of a
   list (`Black, White`) each part is looked for on its own, unless the whole is one name (`Tie and
-  Dye`). `not cotton` does not say cotton.
+  Dye`). A garment can say the neck (`Polo T-Shirt`), but a brand does not (`Polo Assn`). A fit the
+  lists do not know needs no noun (`Boxy tee`), and `printed` is `print`. `not cotton` does not say
+  cotton.
 - `true_of(own, meanings, words)`: a word of a title is true for the seller's product, by what the
   seller told: the list it belongs to decides (a colour is compared with the colour alone, never
   with the lining's), and a word of no list must stand in what describes the product. A fact that
@@ -57,6 +59,14 @@ NOUNS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "neck": frozenset({"neck", "neckline", "collar"}),
     }
 )
+ALSO: Final[Mapping[tuple[str, str], frozenset[tuple[str, ...]]]] = MappingProxyType(
+    {  # other ways a text says a value, which mean nothing in a list of their own
+        ("neck", "polo collar"): frozenset(
+            ("polo", kind) for kind in ("t", "tshirt", "tshirts", "tee", "tees", "shirt", "shirts")
+        ),
+        ("neck", "collared neck"): frozenset({("with", "collar"), ("with", "a", "collar")}),
+    }
+)
 NEAR: Final = 2  # the words between a loose word and its noun, at most one
 ORGANIC_COTTON: Final = "organic cotton"
 _NUMBER: Final = re.compile(r"\d+")
@@ -96,12 +106,28 @@ def _fabrics(value: str) -> list[list[str]]:
     return [part for part in parts if part] or [said]
 
 
+def _plain(words: Sequence[str]) -> list[str]:
+    return ["print" if word == "printed" else single(word) for word in words]
+
+
+def _unlisted(words: Sequence[str], fact: str, value: str) -> bool:
+    """The text says a value the lists do not know, one or many, and a fit without its noun."""
+    wanted = tokens(value)
+    if fact == "fit":
+        wanted = [word for word in wanted if word not in NOUNS["fit"]]
+    if not wanted or (len(wanted) == 1 and wanted[0] in LOOSE):
+        return False
+    return bool(places(_plain(words), _plain(wanted)))
+
+
 def _says(words: Sequence[str], fact: str, value: str, reach: int = NEAR) -> bool:
     """The text says `value` as one thing, in any spelling the lists know."""
     wanted = {tuple(tokens(value))}
     meant = canonical(FACT_LISTS[fact], value)
+    if meant is None and _unlisted(words, fact, value):
+        return True
     if meant is not None:
-        wanted |= spellings(FACT_LISTS[fact], meant)
+        wanted |= spellings(FACT_LISTS[fact], meant) | ALSO.get((fact, meant), frozenset())
     nouns = NOUNS.get(fact)
     return any(
         nouns is None or len(want) > 1 or want[0] not in LOOSE or _near(words, at, reach, nouns)
