@@ -469,6 +469,10 @@ def test_when_the_title_clearly_says_ours_the_attributes_alone_put_nobody_out() 
     mixed = _item("B0MIXED001", "Men's Shirt", rank=1, gender="women")
     clear = _item("B0CLEAR001", "Men's Tee", rank=900)
     assert _order(OWN, mixed, clear) == ["B0CLEAR001", "B0MIXED001"]
+    # `Unisex` fits a man too, but a child's item in the attributes is a child's
+    both = _item("B0UNISEX01", "Unisex Tee", gender="women")
+    child = _item("B0CHILD001", "Unisex Shirt", gender="kids")
+    assert _order(OWN, both, child) == ["B0UNISEX01"]
     # `Girls` in a title is not clear: women's wear carries it too
     grown = _item("B0GROWN001", "Girls Top", gender="women")
     young = _item("B0YOUNG001", "Girls Top", gender="girls")

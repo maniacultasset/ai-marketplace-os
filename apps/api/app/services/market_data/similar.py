@@ -20,7 +20,8 @@ facts and the other products' titles and attributes say. No marketplace call, no
      The gender in the attributes puts an item out too (`WEARERS`), so a women's shirt whose title
      says no gender is out for a men's product. There `boys` and `girls` are children, because the
      age was read with them. Only when the title clearly says that it is for a man or a woman, as
-     the product is, or unisex, does the item stay, as one whose gender is not known.
+     the product is, or unisex (and the attributes do not say a child), does the item stay, as one
+     whose gender is not known.
   2. The same gender comes first, then every other one that stays.
   3. Then the most shared facts of fit, fabric, sleeve, pattern and fabric weight (the same GSM
      number). A fact one side does not say is not known: it is not shared, and never counted as
@@ -254,6 +255,14 @@ def _not_for(own: str | None, stated: str | None) -> bool:
     return own is not None and own != UNISEX and wearers is not None and own not in wearers
 
 
+def _title_disagrees(own: str | None, titled: str | None, stated: str | None) -> bool:
+    """True when the title clearly says that an item the attributes put out is for `own`, a man
+    or a woman: by its gender, or `unisex` where the attributes do not say a child."""
+    if own not in YOUNG_WORD:
+        return False
+    return titled == own or (titled == UNISEX and not WEARERS[stated or ""] <= CHILDREN)
+
+
 def _shared(own: TitleFacts, theirs: TitleFacts) -> int:
     return sum(
         getattr(own, fact) is not None and getattr(own, fact) == getattr(theirs, fact)
@@ -302,7 +311,7 @@ def closest(items: Iterable[CatalogItemRead], own: TitleFacts) -> list[tuple[Cat
             continue
         stated = dict(item.attributes).get("gender")
         other = _not_for(own.gender, stated)
-        if other and not (own.gender in YOUNG_WORD and theirs.gender in (own.gender, UNISEX)):
+        if other and not _title_disagrees(own.gender, theirs.gender, stated):
             continue
         same = own.gender is not None and not other and own.gender in (theirs.gender, stated)
         ranked.append(((not same, -_shared(own, theirs), *rank_order(item)), item))
