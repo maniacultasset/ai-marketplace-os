@@ -700,6 +700,25 @@ def _is_fix_job(job: Any) -> bool:
     )
 
 
+async def _asked_action(
+    uow: TenantUnitOfWork,
+    listing: Any,
+    rows: Sequence[Any],
+    lanes: Mapping[uuid.UUID, tuple[Lane, Cause]],
+    latest: Any,
+) -> str | None:
+    """`seller_action`, less a barcode the current version corrects and that is not sent yet."""
+    action = seller_action(rows, lanes)
+    if action != "edit_identifier" or (
+        latest is not None and latest.listing_version_id == listing.current_version_id
+    ):
+        return action
+    version = await uow.listing_versions.current(listing)
+    if version is None or "facts.identifier" not in (version.changed_paths or ()):
+        return action
+    return seller_action([r for r in rows if ACTION_OF.get(r.error_code) != action], lanes)
+
+
 async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     """The `ResolutionOut` fields of one listing (the caller checked it exists)."""
     from app.services.listings import remote_check
@@ -763,7 +782,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
         waiting_repairs=tuple(
             i.field_path for i in open_errors if lanes.get(i.id, ("",))[0] == "auto_repair"
         ),
-        seller_action=seller_action(open_errors, lanes),
+        seller_action=await _asked_action(uow, listing, open_errors, lanes, latest),
         answer_ready=(
             current is not None
             and current.origin == "edit"

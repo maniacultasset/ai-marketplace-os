@@ -1,4 +1,4 @@
-"""Which refused listings a corrected price, MRP or country gives a new version: a `failed` one, or
+"""Which refused listings a corrected price, MRP, country or barcode gives a new version: a `failed` one, or
 one whose version was approved already, whose open refusal names that value, for the size it belongs
 to; never a family the marketplace took only a part of."""
 
@@ -31,6 +31,7 @@ async def _resent(
     partial: bool = False,
     reason: str = "publish_failed",
     published: bool = False,
+    code: str | None = None,
 ) -> list[list[str]]:
     listing = SimpleNamespace(
         id=uuid.uuid4(),
@@ -53,7 +54,7 @@ async def _resent(
     class Issues:
         async def open_errors(self, *args: Any, **kwargs: Any) -> list[Any]:
             assert kwargs == {"channel": "live"}
-            return [SimpleNamespace(field_path=path)]
+            return [SimpleNamespace(field_path=path, marketplace_code=code)]
 
     class Versions:
         async def current(self, row: Any) -> Any:
@@ -110,6 +111,72 @@ async def test_only_the_refused_value_of_that_product(
 @pytest.mark.parametrize("status", ["published", "validated", "approved", "publishing", "blocked"])
 async def test_only_a_failed_listing(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     assert await _resent(monkeypatch, SMALL, {"mrp"}, SMALL_PRICE, status=status) == []
+
+
+SMALL_BARCODE = "variants[FAM-S].facts.identifier"
+ACTION = "marketplace_action_required"
+
+
+@pytest.mark.parametrize(
+    ("product", "path", "code", "status", "reason", "made"),
+    [
+        (SMALL, SMALL_BARCODE, "100980", "failed", "publish_failed", True),
+        (STYLE_ROW, SMALL_BARCODE, "100980", "failed", "publish_failed", True),  # an exemption
+        (MEDIUM, SMALL_BARCODE, "100980", "failed", "publish_failed", False),
+        (SMALL, "listing", "8560", "failed", "publish_failed", True),
+        (SMALL, "listing", "4005011", "failed", "publish_failed", True),
+        (SMALL, "listing", "4005008", "blocked", ACTION, True),
+        (SMALL, "listing", "18299", "blocked", ACTION, False),  # the item needs an approval
+        (SMALL, "listing", None, "failed", "publish_failed", False),
+        (SMALL, "listing", "4005008", "blocked", "validation_errors", False),
+        (SMALL, "listing", "4005008", "published", None, False),
+        (SMALL, "listing", "4005008", "publishing", None, False),
+    ],
+)
+async def test_a_barcode_corrects_a_refusal_about_the_barcode(
+    monkeypatch: pytest.MonkeyPatch,
+    product: Any,
+    path: str,
+    code: str | None,
+    status: str,
+    reason: Any,
+    made: bool,
+) -> None:
+    found = await _resent(
+        monkeypatch, product, {"identifier"}, path, code=code, status=status, reason=reason
+    )
+    assert found == ([["facts.identifier"]] if made else [])
+
+
+@pytest.mark.parametrize(("published", "partial"), [(True, False), (False, True)])
+async def test_a_barcode_is_left_out_once_the_marketplace_took_the_item(
+    monkeypatch: pytest.MonkeyPatch, published: bool, partial: bool
+) -> None:
+    """An update carries the price and never the barcode."""
+    seen: dict[str, Any] = {"published": published, "partial": partial}
+    assert await _resent(monkeypatch, SMALL, {"identifier"}, SMALL_BARCODE, **seen) == []
+    both = await _resent(monkeypatch, SMALL, {"identifier", "mrp"}, SMALL_PRICE, **seen)
+    assert both == [["facts.mrp"]]
+
+
+@pytest.mark.parametrize("changed", ["mrp", "country_of_origin"])
+async def test_another_value_never_corrects_a_refusal_about_the_barcode(
+    monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    for status, reason in (("failed", "publish_failed"), ("blocked", ACTION)):
+        found = await _resent(
+            monkeypatch, SMALL, {changed}, "listing", code="4005008", status=status, reason=reason
+        )
+        assert found == []
+
+
+async def test_a_price_with_a_barcode_never_takes_a_listing_off_its_own_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = await _resent(
+        monkeypatch, SMALL, {"identifier", "mrp"}, SMALL_PRICE, status="blocked", reason=ACTION
+    )
+    assert found == []
 
 
 async def test_an_adopted_listing_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
