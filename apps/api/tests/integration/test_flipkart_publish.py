@@ -132,7 +132,7 @@ async def test_flipkart_publish_family_ledger_nulls(api: httpx.AsyncClient, fkp:
     assert [role for _, role, *_ in items] == ["child"] * 4
     stored = {sku: entry["listing_id"] for (_, sku), entry in fkp.app.state.fake.fk_items.items()}
     assert {sku: ext for sku, _, ext, _ in items} == {sku: stored[sku] for sku, *_ in items}
-    (call,) = fkp.calls()
+    (call,) = fkp.writes()
     assert {e["sku"] for e in json.loads(call["body"])["listings"]} == {s for s, *_ in items}
 
 
@@ -191,7 +191,7 @@ async def test_flipkart_publish_raw_response_stored(api: httpx.AsyncClient, fkp:
     made = await _family(fkp)
     await _publish_run(api, fkp, made)
     (sub,) = fkp.pub.submissions(made.listing_id)
-    (call,) = fkp.calls()
+    (call,) = fkp.writes()
     assert sub["raw_response_storage_key"] is not None
     assert sub["raw_response_sha256"] is not None
     raw = await get_storage().get(submissions_bucket(), sub["raw_response_storage_key"])

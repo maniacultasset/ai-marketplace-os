@@ -23,8 +23,8 @@ seller id, offer id or SKU ever reaches a DTO.
 - `parse_competitive_pricing(body, asins=, currency=)` (getCompetitivePricing v0; MX-2): one
   `PriceRead` per requested ASIN. The price is the `Product.CompetitivePricing
   .CompetitivePrices[]` entry with `CompetitivePriceId == "1"` ("New Buy Box Price" in the
-  model), `condition` exactly "New", `offerType` "B2C" or absent; its `Price.ListingPrice`
-  (the one required `PriceType` field) exactly as given. Amazon's `LandedPrice` is not used and
+  model), `condition` "New" or "new" (the model's text and its samples), `offerType` "B2C" or
+  absent; its `Price.ListingPrice` (the one required `PriceType` field) exactly as given. Amazon's `LandedPrice` is not used and
   no two amounts are ever added, so every price is on one basis. An item whose `status` is not
   exactly `Success`, with no such entry, or whose amount is not exact decimal text is
   `cannot_measure: price`; a price in another currency than `currency` is kept as given with
@@ -58,7 +58,7 @@ __all__ = [
 ]
 
 BUY_BOX_NEW: Final = "1"  # MX-2: "1 - New Buy Box Price. 2 - Used Buy Box Price."
-CONDITION_NEW: Final = "New"
+CONDITION_NEW: Final = ("New", "new")
 OFFER_B2C: Final = "B2C"
 STATUS_SUCCESS: Final = "Success"
 VARIATION: Final = "VARIATION"  # the other type, `PACKAGE_HIERARCHY`, is a box and its content
@@ -170,7 +170,7 @@ def _buy_box(product: Mapping[str, Any]) -> Mapping[str, Any] | None:
     for entry in _rows(pricing.get("CompetitivePrices")):
         if entry.get("CompetitivePriceId") != BUY_BOX_NEW:
             continue
-        if entry.get("condition") != CONDITION_NEW:
+        if entry.get("condition") not in CONDITION_NEW:
             continue
         if entry.get("offerType", OFFER_B2C) != OFFER_B2C:
             continue

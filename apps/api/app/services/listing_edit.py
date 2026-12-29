@@ -84,7 +84,7 @@ from app.services.listing_health.fixes import reconcile as reconcile_fix
 from app.services.listing_reads import affected, approve_fields
 from app.services.listing_validate import recheck_photos
 from app.services.listings import insert_run, rules_check, to_detail
-from app.services.resolution.plan import ADAPTER_SOURCES
+from app.services.resolution.plan import ADAPTER_SOURCES, CATALOG_RECORD_CODES
 from app.services.resolution.read import part_of_family_refused
 from app.services.sections import MAX_LOCKS, edited_paths, next_locks
 from app.services.seller_facts import FACTUAL_KEYS
@@ -515,7 +515,11 @@ CORRECTABLE: Final[Mapping[str, frozenset[str]]] = {
     "mrp": frozenset({"mrp", "selling_price"}),
     "selling_price": frozenset({"mrp", "selling_price"}),
     "country_of_origin": frozenset({"country_of_origin"}),
+    "identifier": frozenset({"identifier"}),  # the barcode, or the exemption in its place
 }
+BARCODE_REFUSALS: Final = CATALOG_RECORD_CODES | {"4005007", "4005008", "8560"}
+"""Amazon's codes about the barcode that name no field: the brand or GS1 does not know it, no
+product matches it (or the exemption is not approved), or it belongs to another product."""
 
 
 def _of_product(path: str, product: Any) -> bool:
@@ -525,24 +529,45 @@ def _of_product(path: str, product: Any) -> bool:
     return path.startswith(f"variants[{product.sku}].")
 
 
-async def _takes_correction(uow: TenantUnitOfWork, listing: Any) -> bool:
+def _corrects(issue: Any, product: Any, fixes: Collection[str]) -> bool:
+    if issue.field_path == "listing" and "identifier" in fixes:
+        return issue.marketplace_code in BARCODE_REFUSALS
+    return fact_key(issue.field_path) in fixes and _of_product(issue.field_path, product)
+
+
+async def _takes_correction(uow: TenantUnitOfWork, listing: Any, fixes: Collection[str]) -> bool:
     """A `failed` listing, or one corrected and approved already whose value changes once more
-    before it is sent: a version is approved once only (`lv_guard`), so it needs a new one."""
+    before it is sent: a version is approved once only (`lv_guard`), so it needs a new one. A
+    barcode Amazon wants proof for is `blocked` on that proof: another barcode needs none."""
     if listing.status == "failed":
         return True
+    if listing.status == "blocked":
+        return "identifier" in fixes and listing.status_reason == "marketplace_action_required"
     if listing.status not in ("approved", "validated", "needs_review"):
         return False
     version = await uow.listing_versions.current(listing)
     return version is not None and version.approved_at is not None
 
 
+async def _carried(uow: TenantUnitOfWork, listing: Any, facts: Sequence[str]) -> list[str]:
+    """The corrected facts the next send of `listing` carries: a barcode only while the
+    marketplace took nothing of it, as an update of an item it has never sends one."""
+    if "identifier" in facts and (
+        listing.published_version_id is not None
+        or await uow.submissions.listing_has_outcome(listing.id, ("partially_accepted",))
+    ):
+        return [key for key in facts if key != "identifier"]
+    return list(facts)
+
+
 async def resend_corrected(
     uow: TenantUnitOfWork, principal: Principal, product: Any, changed: Collection[str]
 ) -> None:
-    """The seller corrected on the product a price, an MRP or a country of origin the marketplace
-    refused: each listing with that refusal still open that can take it (`_takes_correction`) gets
-    a fact-only version (`fact_edit`: the same text, a teammate approves it, its first try). Any
-    other listing is left as it is; one being sent keeps its job, which stops at the changed value
+    """The seller corrected on the product a price, an MRP, a country of origin or a barcode (or
+    gave the exemption in its place, `identifier`) the marketplace refused: each listing with that
+    refusal still open that can take it (`_takes_correction`) gets a fact-only version
+    (`fact_edit`: the same text, a teammate approves it, its first try). Any other listing is
+    left as it is; one being sent keeps its job, which stops at the changed value
     and sends nothing. The caller holds the product row; a listing another transaction holds is
     409 LISTING_BUSY and nothing of the product edit is kept.
 
@@ -552,24 +577,27 @@ async def resend_corrected(
     facts = sorted(CORRECTABLE.keys() & set(changed))
     if not facts:
         return
-    fixes = frozenset().union(*(CORRECTABLE[key] for key in facts))
+    fixes = frozenset[str]().union(*(CORRECTABLE[key] for key in facts))
     owner = product.parent_product_id or product.id
     waiting = {
-        x.id for x in await uow.listings.for_product(owner) if await _takes_correction(uow, x)
+        x.id
+        for x in await uow.listings.for_product(owner)
+        if await _takes_correction(uow, x, fixes)
     }
     if not waiting:
         return
     for listing in await uow.listings.for_product_for_update(owner):
-        if listing.id not in waiting or not await _takes_correction(uow, listing):
+        if listing.id not in waiting or not await _takes_correction(uow, listing, fixes):
             continue
+        carried = await _carried(uow, listing, facts)
+        own = frozenset[str]().union(*(CORRECTABLE[key] for key in carried))
+        if listing.status == "blocked":  # only another barcode takes that step away
+            own &= {"identifier"}
         rows = await uow.listing_issues.open_errors(
             listing.id, sorted(ADAPTER_SOURCES), channel="live"
         )
-        if not any(
-            fact_key(row.field_path) in fixes and _of_product(row.field_path, product)
-            for row in rows
-        ):
+        if not any(_corrects(row, product, own) for row in rows):
             continue
         if await is_adopted(uow, listing.id) or await part_of_family_refused(uow, listing):
             continue
-        await fact_edit(uow, principal, listing, [f"facts.{key}" for key in facts])
+        await fact_edit(uow, principal, listing, [f"facts.{key}" for key in carried])

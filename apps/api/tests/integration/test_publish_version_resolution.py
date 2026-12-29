@@ -125,9 +125,10 @@ async def _v1_pending_dead_letter(api: httpx.AsyncClient, pub: PubWorld, *, appl
         pub.fake.raise_after_write = MarketplaceAmbiguous(_report())
     else:
         pub.fake.raise_next = [MarketplaceAmbiguous(_report())]
-    pub.fake.get_listing = unreadable
     item = await publish_one(api, pub, made)
-    for _ in range(3):
+    await _run_tolerant(item["job_id"])
+    pub.fake.get_listing = unreadable
+    for _ in range(2):
         await _run_tolerant(item["job_id"])
     assert pub.job(item["job_id"])["status"] == "dead_letter"
     pub.fake.get_listing = reads

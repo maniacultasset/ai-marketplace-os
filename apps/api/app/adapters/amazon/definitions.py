@@ -18,8 +18,8 @@ connection in the fetch child `app.workers.ptd_tenant` (ADR-0033), and by the co
 - The download sends no token (the link is pre-signed), follows no redirect, ignores the
   environment and reads at most `SCHEMA_MAX_BODY` decoded bytes. A non-200, timeout or oversize
   answer is `MarketplaceUnavailable`.
-- The body's base64(md5) must equal the envelope checksum, and it must parse (no NaN, no deep
-  nesting) to a JSON object; else `SchemaInvalid` (`SCHEMA_INVALID`).
+- The body's MD5 must equal the envelope checksum, in base64 (what Amazon's reference says) or in
+  hex (what its samples show), and it must parse (no NaN, no deep nesting) to a JSON object; else `SchemaInvalid` (`SCHEMA_INVALID`).
 - The digest is sha256 of the canonical JSON (sorted keys, compact, UTF-8), so a re-serialized
   schema has the same digest.
 - One log line `marketplace.call` for the download, with the fixed path `<schema link>`: never
@@ -330,8 +330,8 @@ class DefinitionsClient:
         ):
             raise unexpected
         body = await self._download(check_link(resource, self._policy))
-        expected = base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode()
-        if expected != checksum:
+        md5 = hashlib.md5(body, usedforsecurity=False)
+        if checksum not in (base64.b64encode(md5.digest()).decode(), md5.hexdigest()):
             raise _invalid("The product type schema failed its checksum.")
         schema = parse_schema(body)
         groups = envelope.get("propertyGroups")

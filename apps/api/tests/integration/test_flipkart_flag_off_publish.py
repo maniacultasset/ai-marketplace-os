@@ -276,7 +276,7 @@ async def test_flipkart_job_claimed_flag_off_then_on_publishes_attempt_1(
     (sub,) = fkp.pub.submissions(made.listing_id)
     assert (sub["attempt"], sub["operation"], sub["outcome"]) == (1, "create", "accepted")
     assert fkp.pub.listing(made.listing_id)["status"] == "published"
-    assert len(fkp.calls()) == 1
+    assert len(fkp.writes()) == 1
 
 
 async def test_flipkart_sync_skipped(

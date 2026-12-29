@@ -26,7 +26,7 @@ QUOTA = ("FAKE-FK-QUOTA", "Request throttled")
 def _sent(fkp: FkWorld, before: int) -> dict[str, str]:
     return {
         e["sku"]: "update" if c["path"].endswith("/update") else "create"
-        for c in fkp.calls()[before:]
+        for c in fkp.writes()[before:]
         for e in json.loads(c["body"])["listings"]
     }
 
@@ -94,7 +94,7 @@ async def test_flipkart_worker_retry_creates_the_throttled_chunk(
     assert len(first) == 2, first
     assert _outcomes(fkp, made) == [(1, "partially_accepted")], _outcomes(fkp, made)
 
-    before = len(fkp.calls())
+    before = len(fkp.writes())
     job = await _retry(api, fkp, made)
     assert job["status"] == "succeeded", job.get("error_report_json")
     sent = _sent(fkp, before)
@@ -142,13 +142,13 @@ async def test_flipkart_worker_retry_create_refused_then_created(
     assert sku not in _created(fkp)
     assert _outcomes(fkp, made) == [(1, "partially_accepted")]
 
-    before = len(fkp.calls())
+    before = len(fkp.writes())
     second = await _retry(api, fkp, made)
     assert _sent(fkp, before) == {sku: "create"}, _sent(fkp, before)
     assert sku not in _created(fkp)
     assert second["status"] in ("succeeded", "failed"), second
 
-    before = len(fkp.calls())
+    before = len(fkp.writes())
     third = await _retry(api, fkp, made)
     assert third["status"] == "succeeded", (third.get("error_report_json"), _codes(fkp, made))
     assert _sent(fkp, before) == {sku: "create"}, _sent(fkp, before)

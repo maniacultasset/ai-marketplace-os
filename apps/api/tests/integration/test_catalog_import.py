@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 from app.adapters.base import MarketplaceUnavailable, marketplace_failure
 from app.adapters.snapshots import (
@@ -241,6 +242,65 @@ async def test_a_kill_after_batch_2_resumes_at_next_index_with_one_report(
     assert found["status"] == "succeeded", found
     assert len(rows(jobs_db, account)) == 45
     assert reader.calls.count("start") == 1
+
+
+async def test_a_report_in_amazons_other_forms_is_imported(
+    jobs_db: JobWorld, import_on: None, no_poll_wait: list[float]
+) -> None:
+    """The Amazon reader over the fake: an id with letters, a Windows-1252 file, rows whose empty
+    end is cut and a line no row can be made of. The id is saved and polled by a second attempt."""
+    from app.adapters.amazon.adapter import AmazonAdapter
+    from app.adapters.error_map import ErrorMapper
+    from tests.adapters.amazon_support import spapi_client
+    from tests.support.fake_marketplace import FakeConfig, build_fake
+
+    report_id = "GET_FBA_FULFILLMENT_REMOVAL_SHIPMENT_DETAIL_DATA_IN_report_01_DONE"
+    listings = {
+        "rows": [
+            {"sku": "CAT-1", "asin": "B0AAAAAAA1", "price": "499.0000", "item_name": "Caf\u00e9"},
+            {"sku": "CAT-2", "asin": "", "price": "", "status": ""},
+            {"sku": "", "asin": "", "price": "", "status": ""},
+        ],
+        "coding": "cp1252",
+        "content_type": "text/plain;charset=Cp1252",
+        "cut_empty": True,
+    }
+    app = build_fake(FakeConfig(report_doc_base="https://reports.fake.amazonaws.com"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://fake.test"
+    ) as control:
+        body = {
+            "spapi_report": {"states": ["IN_PROGRESS"], "id": report_id},
+            "spapi_catalog_listings": listings,
+        }
+        assert (await control.post("/__control", json=body)).status_code == 200
+
+    async def public(host: str) -> list[str]:
+        return ["52.95.1.1"]
+
+    async def factory(tenant_id: uuid.UUID, account_id: uuid.UUID) -> Any:
+        return AmazonAdapter(
+            spapi_client(app),
+            ErrorMapper(()),
+            report_transport=httpx.ASGITransport(app),
+            report_resolver=public,
+        )
+
+    catalog_readers.set_catalog_reader_factory(factory)
+    tenant = jobs_db.tenant("acme")
+    account = f.marketplace_account(jobs_db.conn, tenant)
+    job = await enqueue(tenant, account)
+    await _attempt(job)
+    between = job_row(jobs_db, job)
+    assert between["status"] == "queued" and between["result"]["report_id"] == report_id, between
+    app.state.fake.reports[report_id]["states"] = ["DONE"]
+    await run_job(job)
+    found = job_row(jobs_db, job)
+    assert found["status"] == "succeeded", found
+    assert [r[0] for r in rows(jobs_db, account)] == ["CAT-1", "CAT-2"]
+    assert (found["result"]["skus_total"], found["result"]["skus_skipped"]) == (2, 1)
+    created = [c for c in app.state.fake.calls if c["path"] == "/reports/2021-06-30/reports"]
+    assert len(created) == 1
 
 
 async def test_a_report_that_never_finishes_ends_with_one_create(

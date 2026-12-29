@@ -29,9 +29,9 @@ reject also cancels (`superseded`) the key's live photo question, with one `huma
 audit row on the product (`reason` names the cancelled targets), so the Inbox stops asking. The
 same request re-validates the product's `validated|needs_review|approved` listings (skipping one
 another transaction holds), so a listing that still uses the value is flagged at once. A seller write of a key
-cancels any live fact question on it (`superseded`, CP-D11). A price, an MRP or a country of
-origin the marketplace refused, corrected here, gives that `failed` listing a new version with the
-same text to approve and send (`listing_edit.resend_corrected`).
+cancels any live fact question on it (`superseded`, CP-D11). A price, an MRP, a country of
+origin or a barcode the marketplace refused, corrected here, gives that listing a new version with
+the same text to approve and send (`listing_edit.resend_corrected`).
 
 SI8: `brand_name` must be one of the tenant's own brand names (`products.checked_brand`, CP-D9;
 422 VALUE_NOT_ALLOWED otherwise) and is stored in that name's spelling; `null` clears it back to
@@ -683,7 +683,11 @@ async def _update_product(
         await apply_fan_out(uow, principal, fan_out, column_fact)
         if party_moved and party_id is not None and party is not None:
             await uow.parties.set_address(party_id, party)
+        # a barcode or an exemption given, on this row or on a style's variants; never a clear
+        given = [c for c in (id_change, *(one[1] for one in fan_out)) if c and not c.clears]
+        identified = {product_identifier.IDENTIFIER_KEY} if given else set()
         if change.empty and id_change is None:
+            await resend_corrected(uow, principal, row, identified)
             return await full_view(uow, row)  # only the variants changed (CP-D11)
         column_keys: dict[str, str] = {}
         for column in change.typed_set:
@@ -789,7 +793,7 @@ async def _update_product(
         await uow.session.refresh(row)
         # a cleared price is a correction only where the style's price takes its place
         inherited = {k for k in change.typed_clear if getattr(style, k, None) is not None}
-        await resend_corrected(uow, principal, row, {*change.typed_set, *inherited})
+        await resend_corrected(uow, principal, row, {*change.typed_set, *inherited, *identified})
         recategorized = change.typed_set.get("category") is not None or (
             type_to_check(row.category, row.product_type) != kind  # other own words
         )

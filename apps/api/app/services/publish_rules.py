@@ -18,6 +18,8 @@
   Kuinn did not create) is ever sent: the listing text that differs between the published and
   the approved version, at adapter level. `blocks_adopted` says whether an approve-gate item still
   blocks such a listing (PLAN D8).
+- `sku_rule`: what is done with one seller SKU, from the history of its sends and one marketplace
+  read just before the send.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ Operation = Literal["create", "update", "patch"]
 Justification = Literal["retryable_condition", "marketplace_transition", "human_resolution"]
 PublishEvent = Literal["publish", "retry_publish", "resume_publish"]
 Mode = Literal["publish", "retry_fields", "resume"]
+SkuStep = Literal["stop_exists", "whole", "changes", "whole_again", "stop_gone", "later"]
 
 RETRY_REASONS: Final = frozenset({"publish_failed", "publish_partial", "marketplace_rejected"})
 RESUME_REASON: Final = "marketplace_action_required"
@@ -69,6 +72,27 @@ def submission_key(
         )
     )
     return hashlib.sha256(raw.encode("ascii")).hexdigest()
+
+
+def sku_rule(*, accepted: bool, shown: bool | None, adopted: bool = False) -> SkuStep:
+    """The step for one seller SKU. `accepted`: the marketplace ever accepted it from Kuinn, by the
+    history of sends (never by what the item reads today). `shown`: the marketplace has it now;
+    None when the read failed or cannot be understood. `adopted`: the listing was brought in.
+
+    - `stop_exists`: an item Kuinn did not make; nothing is sent.
+    - `whole`: the first send of the whole item.
+    - `changes`: only what changed.
+    - `whole_again`: Kuinn's item is gone; the whole item, once a person who was told approved it.
+    - `stop_gone`: a brought in item is gone; nothing is sent.
+    - `later`: nothing is sent and the read is tried again.
+    """
+    if shown is None:
+        return "later"
+    if adopted:
+        return "changes" if shown else "stop_gone"
+    if accepted:
+        return "changes" if shown else "whole_again"
+    return "stop_exists" if shown else "whole"
 
 
 def choose_operation(*, previously_accepted: bool, retry_paths: Sequence[str] = ()) -> Operation:

@@ -165,6 +165,8 @@ async def test_the_sweep_fills_an_empty_slot_once(
 ) -> None:
     from app.workers import periodic
 
+    monkeypatch.setenv("LISTING_HEALTH_ENABLED", "off")
+    get_settings.cache_clear()
     SnapshotReads(pub, monkeypatch)
     made = await live(api, pub)
     await edited(api, pub.world, made)

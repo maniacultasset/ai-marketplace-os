@@ -233,7 +233,13 @@ async def test_import_progress_in_result_json(
     assert (final["import_id"], final["progress_pct"]) == (str(import_id), 100)
 
 
-async def test_import_no_generation_enqueued(imports_db: JobWorld, api: httpx.AsyncClient) -> None:
+async def test_import_no_generation_enqueued(
+    imports_db: JobWorld, api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("SHEET_PHOTOS_ENABLED", "false")  # its photo download is a job of its own
+    get_settings.cache_clear()
     _, job_id = await import_fixture(imports_db, api, fixture_bytes(FIXTURE))
     await run_job(job_id)
     kinds = imports_db.conn.execute("SELECT DISTINCT kind FROM job_runs").fetchall()

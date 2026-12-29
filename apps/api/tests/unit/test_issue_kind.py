@@ -191,6 +191,30 @@ def test_a_known_price_number_gives_the_same_step(path: str) -> None:
     assert (step.lane, step.action) == ("staff", "refused_price")
 
 
+@pytest.mark.parametrize(
+    "path", ["facts.country_of_origin", "variants[A-1].facts.country_of_origin"]
+)
+def test_a_refused_country_is_corrected_on_the_product(path: str) -> None:
+    """As for a price: the seller can set it, and the correction gives a new version."""
+    (step,) = plan([_view(_item("LISTING", path, code="8105"))], PlanContext(ai_allowed=True))
+    assert (step.lane, step.action) == ("staff", "refused_country")
+    question, reason = staff_step(step.action)
+    words = f"{question} {reason}"
+    assert question.startswith("Correct the country of origin on the product.")
+    assert "cannot" not in words and "\u2014" not in words
+    assert "If a new version appears, it needs approval" in question
+    assert "If none appears" in question and "in your seller account" in question
+    assert "close this task" in question and len(question) <= 500
+    assert question.endswith("If the marketplace refused the whole listing, send it again.")
+
+
+def test_another_fact_the_seller_cannot_answer_keeps_its_step() -> None:
+    (step,) = plan(
+        [_view(_item("LISTING", "facts.manufacturer", code="8105"))], PlanContext(ai_allowed=True)
+    )
+    assert (step.lane, step.action) == ("staff", "unanswerable_fact")
+
+
 @pytest.mark.parametrize("group", PRICE_GROUPS)
 async def test_a_corrected_price_gives_the_refused_listing_a_new_version(
     monkeypatch: pytest.MonkeyPatch, group: str

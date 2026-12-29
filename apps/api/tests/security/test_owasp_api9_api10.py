@@ -83,7 +83,7 @@ async def test_api10_marketplace_reply_errorreport(
     from mkos_schemas.errors import ErrorReport
 
     made = await approved(amz.pub)
-    await amz.control(spapi_body=shape)
+    amz.at_first_write(spapi_body=shape)
     item = await publish_one(api, amz.pub, made)
     try:
         await run_job(uuid.UUID(item["job_id"]))
@@ -116,11 +116,43 @@ async def test_api10_marketplace_reply_errorreport(
         writes = [c for c in amz.state.calls if c["method"] in ("PUT", "PATCH")]
         assert len(writes) == 1, amz.state.calls  # the redirect target was never asked
         assert all("REDIRECTED" not in c["path"] for c in amz.state.calls)
+    _no_hostile_socket(socket_spy)
+
+
+def _no_hostile_socket(socket_spy: list[tuple[str, int]]) -> None:
     from app.core.config import get_settings
 
     store = httpx.URL(get_settings().s3_endpoint_url).port  # the object store (MinIO) is allowed
     hostile = [t for t in socket_spy if t[0] == "169.254.169.254" or (t[1] and t[1] != store)]
     assert hostile == [], hostile
+
+
+@pytest.mark.parametrize("shape", ["malformed_json", "oversize", "html", "redirect"])
+async def test_api10_marketplace_reply_to_the_read_before_a_send(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    socket_spy: list[tuple[str, int]],
+    shape: str,
+) -> None:
+    """The same replies to the one read before a first send: no write, no row, the job waits."""
+    made = await approved(amz.pub)
+    await amz.control(spapi_body=shape)
+    item = await publish_one(api, amz.pub, made)
+    with pytest.raises(Exception) as caught:
+        await run_job(uuid.UUID(item["job_id"]))
+    assert type(caught.value).__name__ == "RetryLater", repr(caught.value)
+    job = amz.pub.job(item["job_id"])
+    assert job["status"] == "queued", job
+    assert list(amz.pub.submissions(made.listing_id)) == []
+    assert amz.state.calls and {c["method"] for c in amz.state.calls} == {"GET"}
+    assert all("REDIRECTED" not in c["path"] for c in amz.state.calls)
+    _no_traceback(json.dumps(job, default=str))
+    status = await api.get(
+        f"/api/v1/jobs/{item['job_id']}", headers=amz.world.headers("operator@acme.test")
+    )
+    assert status.status_code == 200, status.text
+    _no_traceback(status.text)
+    _no_hostile_socket(socket_spy)
 
 
 @pytest.mark.parametrize("outcome", ["malformed", "oversize", "extra_field"])

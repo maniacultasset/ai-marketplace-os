@@ -1,5 +1,5 @@
-"""Amazon refuses a price, an MRP or a country of origin and the seller corrects it on the product:
-the listing gets a new version with the same text, a teammate approves it and it goes out with the
+"""Amazon refuses a price, an MRP, a country of origin or a barcode and the seller corrects it on
+the product (or gives the GTIN exemption in the place of the barcode): the listing gets a new version with the same text, a teammate approves it and it goes out with the
 new value, once, with no AI call. With no correction it is still refused."""
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ from .publish_support import approved, publish_and_run, publish_one, run_job
 from .review_support import OPERATOR, OWNER, REVIEWER, Made, edited, item, only_item, post_approve
 from .test_failure_injection_jobs import Killed
 from .test_first_refusals import OWN_WORDS, _committed_rows, _sku
-from .test_publish_identifiers import _family
+from .test_publish_identifiers import _family, _set_barcode
+from .test_status_sync_not_buyable import _sync
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz"]
@@ -55,6 +56,7 @@ async def _refused(
     monkeypatch: pytest.MonkeyPatch,
     code: str = "19038",
     names: list[str] | None = None,
+    status: str = "failed",
 ) -> Made:
     """One approved listing whose first send Amazon refuses; Amazon accepts every later send."""
     monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
@@ -62,7 +64,7 @@ async def _refused(
     _refuse(amz, made, code, names or [])
     await publish_and_run(api, amz.pub, made)
     _accept(amz, made)
-    assert amz.pub.listing(made.listing_id)["status"] == "failed"
+    assert amz.pub.listing(made.listing_id)["status"] == status
     return made
 
 
@@ -182,6 +184,131 @@ async def test_a_corrected_value_goes_out_after_a_teammates_approval(
         mrp = offer["maximum_retail_price"][0]["schedule"][0]["value_with_tax"]
         assert (price, mrp) == (float(now["selling_price"]), float(now["mrp"]))
     assert _writer_jobs(amz, made) == ai_before  # no writer and no new score
+
+
+BARCODE = ["externally_assigned_product_identifier"]
+EAN: dict[str, Any] = {"product_identifier": {"type": "ean", "value": "8901234567890"}}
+EXEMPT: dict[str, Any] = {"product_identifier": None, "identifier_exemption": True}
+
+
+@pytest.mark.parametrize("patch", [EAN, EXEMPT], ids=["another barcode", "the exemption"])
+@pytest.mark.parametrize(
+    ("code", "names", "status"),
+    [
+        ("100980", BARCODE, "failed"),
+        ("8560", [], "failed"),
+        ("4005007", [], "blocked"),
+        ("4005008", [], "blocked"),
+        ("4005011", [], "failed"),
+    ],
+)
+async def test_a_corrected_barcode_goes_out_after_a_teammates_approval(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    names: list[str],
+    status: str,
+    patch: dict[str, Any],
+) -> None:
+    made = await _refused(api, amz, monkeypatch, code, names, status)
+    ai_before = _writer_jobs(amz, made)
+    first = _version(amz, made.version_id)
+
+    fixed = await _correct(api, amz, made, **patch)
+    assert fixed.version_id != made.version_id
+    new = _version(amz, fixed.version_id)
+    assert new["text"] == first["text"]
+    assert (new["origin"], new["paths"]) == ("edit", ["facts.identifier"])
+    assert new["editor"] == amz.world.user(OPERATOR)
+
+    # it waits for a second person: nothing is sent by itself
+    assert amz.writes() == 1
+    assert (await publish_one(api, amz.pub, fixed))["http_status"] == 409
+    assert await _state(api, amz, fixed) == {"kind": "approve", "can_approve": True}
+
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    assert (await _state(api, amz, fixed))["kind"] == "none"  # nothing asks for the barcode again
+    assert amz.writes() == 1
+    await _send(api, amz, fixed)
+    assert amz.writes() == 2
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
+    sent = _sent(amz)
+    if patch is EXEMPT:
+        assert BARCODE[0] not in sent
+        assert sent["supplier_declared_has_product_identifier_exemption"][0]["value"] is True
+    else:
+        assert sent[BARCODE[0]][0]["value"] == "8901234567890"
+    assert _writer_jobs(amz, made) == ai_before
+
+
+async def test_a_barcode_changed_after_amazon_took_the_listing_makes_no_version(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update never carries a barcode, so a new version would send nothing of the change."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    made = await approved(amz.pub)
+    await publish_and_run(api, amz.pub, made)
+    (key,) = [k for k in amz.state.spapi_items if k[1] == _sku(amz.pub, made)]
+    amz.state.spapi_items[key]["issues"] = [
+        {"code": "4005008", "message": OWN_WORDS, "severity": "ERROR", "attributeNames": []}
+    ]
+    await _sync(amz.pub, made.listing_id)
+    assert amz.pub.listing(made.listing_id)["status"] == "blocked"
+    same = await _correct(api, amz, made, **EAN)
+    assert same.version_id == made.version_id
+    assert amz.writes() == 1
+
+
+async def test_a_barcode_change_leaves_a_listing_refused_for_something_else_alone(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = await _refused(api, amz, monkeypatch, "8571", status="blocked")  # a wait, no barcode
+    same = await _correct(api, amz, made, **EAN)
+    assert same.version_id == made.version_id
+    assert amz.writes() == 1
+
+
+@pytest.mark.parametrize("level", ["style", "size"])
+@pytest.mark.parametrize(
+    ("code", "names", "status"), [("100980", BARCODE, "failed"), ("4005008", [], "blocked")]
+)
+async def test_a_barcode_of_one_size_is_corrected_on_the_size_or_exempted_on_the_style(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    names: list[str],
+    status: str,
+    level: str,
+) -> None:
+    """Every item of the family is refused, each size for its barcode."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    sku, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=sku)
+    for one in (sku, *kids):
+        amz.state.spapi_issues[one] = [
+            {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": names}
+        ]
+        amz.state.spapi_invalid.add(one)
+    await publish_and_run(api, amz.pub, made)
+    amz.state.spapi_issues.clear()
+    amz.state.spapi_invalid.clear()
+    writes = amz.writes()
+    assert amz.pub.listing(made.listing_id)["status"] == status
+
+    if level == "size":
+        fixed = await _correct(api, amz, made, product=kids[sorted(kids)[0]], **EAN)
+    else:  # the style's exemption reaches only the sizes that have no barcode
+        for kid in kids.values():
+            _set_barcode(amz.pub, kid, None)
+        fixed = await _correct(api, amz, made, identifier_exemption=True)
+    assert fixed.version_id != made.version_id
+    assert _version(amz, fixed.version_id)["paths"] == ["facts.identifier"]
+    assert amz.writes() == writes
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    await _send(api, amz, fixed)
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
 async def test_the_one_who_corrected_it_cannot_approve_it(

@@ -310,6 +310,45 @@ def test_an_error_on_a_published_listing_has_its_own_row() -> None:
     assert _word(sides={A: _side(normalised_errors=errors)}) == GOOD
 
 
+@pytest.mark.parametrize(
+    ("exemption", "word"),
+    [
+        ({"exemption": "EXEMPT"}, GOOD),
+        ({"exemption": "EXEMPT_UNTIL_EXPIRY_DATE", "expiry_date": "2999-01-01T00:00:00Z"}, GOOD),
+        ({"exemption": "EXEMPT_UNTIL_EXPIRY_DATE", "expiry_date": "2020-01-01T00:00:00Z"}, None),
+        ({"exemption": "NOT_EXEMPT"}, None),
+        ({}, None),
+    ],
+)
+async def test_an_error_amazon_exempts_is_no_problem(
+    exemption: dict[str, str], word: str | None
+) -> None:
+    """A real read of an item that is for sale, stored as the read stores it."""
+    from app.adapters.amazon.snapshot import enforced_actions
+    from tests.adapters.amazon_support import amazon_adapter
+    from tests.support.fake_marketplace import build_fake
+
+    from .test_amazon_adapter import _five
+
+    app, sent = build_fake(), _five()
+    adapter = amazon_adapter(app)
+    await adapter.create_listing(sent)
+    app.state.fake.spapi_get[sent.seller_sku] = "buyable"
+    app.state.fake.spapi_enforcement[sent.seller_sku] = {
+        "action": "ATTRIBUTE_SUPPRESSED",
+        **exemption,
+    }
+    got = await adapter.get_listing(sent.seller_sku, with_snapshot=True)
+    assert got.snapshot is not None
+    side = _side(
+        normalised_errors=got.snapshot.normalised_errors,
+        enforced=enforced_actions(got.snapshot.issues),
+        statuses=got.snapshot.statuses,
+    )
+    answer = _word(_listing(status="failed"), sides={A: side})
+    assert answer == (word or NEEDS_YOU)
+
+
 def test_a_removed_item_stays_gone_until_a_newer_read_shows_it() -> None:
     listing = _listing(status="blocked", marketplace_state="removed")
     item = _item(marketplace_state="removed", state_changed_at=NOW - 2 * H)

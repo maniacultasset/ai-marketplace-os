@@ -81,6 +81,7 @@ from mkos_schemas.enums import JobKind
 from mkos_schemas.errors import ErrorItem
 
 from app.adapters.amazon.precheck import link_in
+from app.adapters.base import whole_item
 from app.adapters.registry import repairer
 from app.core.config import get_settings
 from app.core.errors import DomainError
@@ -458,6 +459,11 @@ async def _auto_resubmit(
     try:
         await require_keywords(uow, listing, mode)
         await require_resend(uow, listing)  # V2 week 2 T66
+        if mode == "retry_fields":
+            failed = await uow.field_results.retry_payload(listing.id, version)
+            if any(whole_item(sku, paths) for sku, paths in failed.items()):
+                # a refusal that named no field: only a person sends the whole item again
+                raise Refused(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED)
     except Refused as refused:
         # as a publish a person asks for: nothing is sent, the listing stays as it is, and its
         # next publish says what to shorten

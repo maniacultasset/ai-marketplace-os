@@ -113,6 +113,16 @@ async def test_spapi_enforcement_adds_a_sticky_issue() -> None:
         }
 
 
+async def test_spapi_enforcement_can_carry_an_expiry_date() -> None:
+    app = build_fake()
+    _store(app, "SKU-1")
+    until = {"exemption": "EXEMPT_UNTIL_EXPIRY_DATE", "expiry_date": "2999-01-01T00:00:00.000Z"}
+    await _control(app, spapi_enforcement={"SKU-1": {"action": "LISTING_SUPPRESSED", **until}})
+    issues = (await _get(app, f"{ITEMS}/SKU-1", V1_QUERY)).json()["issues"]
+    (found,) = [i["enforcements"]["exemption"] for i in issues if "enforcements" in i]
+    assert found == {"status": until["exemption"], "expiryDate": until["expiry_date"]}
+
+
 async def test_buyable_only_reads_buyable_without_discoverable() -> None:
     app = build_fake()
     _store(app, "SKU-1")

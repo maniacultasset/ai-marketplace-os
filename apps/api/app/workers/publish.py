@@ -13,12 +13,13 @@ listing is locked only in the short write-ahead transaction.
    `listing.publish_paused`: no pin read, adapter, write-ahead row (so no attempt counts) or call.
 2. **Resolve an open row first** (CP1): a `pending` row of this job or of an ended one is
    resolved by reading the marketplace before anything is resent (D8): a `create` whose every SKU
-   is found is `accepted`; otherwise this job's own row is resent on the same row and key
+   is found and is Kuinn's (see **One SKU**) is `accepted`; one with a SKU found that is not stays
+   `pending` and nothing is sent; otherwise this job's own row is resent on the same row and key
    (uncounted), and an ended job's row becomes `error SUBMISSION_NOT_APPLIED` and the next attempt
    follows (its 3rd unresolved attempt sends nothing: `blocked/publish_attempts_exhausted`).
-   An older version's row is never resent: found → `accepted` (attempt 1 supersedes it), else
-   `error SUBMISSION_NOT_APPLIED`; this version's attempt 1 follows. Once any version reached
-   the marketplace, the next send is an `update`, never a `create`.
+   An older version's row is never resent: found and Kuinn's → `accepted` (attempt 1 supersedes
+   it), else `error SUBMISSION_NOT_APPLIED`; this version's attempt 1 follows. Once any version
+   reached the marketplace, the next send is an `update`, never a `create`.
 3. **Pins, outside any transaction** (D9, C:48): the product's facts digest must equal the approve
    row's, and each sent image must be `passed`, carry a `content_hash` (NULL = never checked:
    refused) and re-hash to it (read capped at 10 MiB). A mismatch sends nothing, revalidates the
@@ -33,6 +34,16 @@ listing is locked only in the short write-ahead transaction.
    by `ensure_public`; with images and no public hosting configured the job fails closed with
    `INTERNAL_ERROR`, never a signed URL), `create`/`update`/`patch` with the submission key and
    attempt, buffer the raw bodies, store them once.
+
+**One SKU** (`publish_rules.sku_rule`): just before the write-ahead, and again before a row that is
+taken up again is sent, each SKU of the send that the marketplace never accepted from Kuinn is read
+once (`_require_skus`; an adopted listing's SKU always, and nothing is sent when it is gone).
+Found: the seller already has it, so nothing is sent and no attempt counts. Not found: it is sent,
+and the snapshot notes it (`not_there`); only the retry of a whole item the marketplace never took
+is not sent where an update cannot make it (`makes_missing`). No usable answer: the job is retried with no row. With no
+answer to a `create`, a SKU found later is Kuinn's only when that note names it; a send from before
+the note has none, so its item is never claimed and never sent again.
+
 **Adopted listings** (v2-5 W2-A; PLAN D6, CD5, CD14; approval A4): a listing whose root version
 came from a marketplace import (Kuinn did not create it) is read as such in step 1, with no switch
 read. Every attempt is then a `patch` of its one standalone SKU carrying only
@@ -91,6 +102,7 @@ from app.adapters.base import (
     RawResponseSink,
     fact_paths,
     submitted_fields,
+    whole_item,
 )
 from app.adapters.registry import family_has_parent, repairer, sent_record
 from app.adapters.storage import (
@@ -126,11 +138,13 @@ from app.services.publish_rules import (
     choose_operation,
     resend_only,
     resends_failed_only,
+    sku_rule,
     submission_key,
 )
 from app.services.repair_input import adapter_repairs
 from app.services.submission_store import (
     BufferedSink,
+    read_not_there,
     snapshot_bytes,
     write_raw,
     write_snapshot,
@@ -722,14 +736,124 @@ def _sent_record(
         return None
 
 
-async def _read_all_found(adapter: MarketplaceAdapter, item: AdapterListing) -> bool:
-    """D8: a `create` is applied when the marketplace knows every SKU it sent."""
-    for unit in item.units():
+SKU_EXISTS_MESSAGE: Final = (
+    "The SKU {sku} is already on {name}, so nothing was sent. To list this product from Kuinn, "
+    "delete it in Kuinn and add it again with another SKU. Or remove that SKU in your {name} "
+    "seller account, then send again."
+)
+# after any earlier send the product cannot be deleted in Kuinn (`services/product_delete`)
+SKU_EXISTS_SENT_MESSAGE: Final = (
+    "The SKU {sku} is already on {name}, and Kuinn cannot tell whether it is this product, so "
+    "nothing was sent. Change it in your {name} seller account, or ask Kuinn support."
+)
+SKU_UNSURE_MESSAGE: Final = (
+    "{name} did not answer an earlier send, and the SKU {sku} is there now. Kuinn cannot tell "
+    "whether it is this product, so nothing more was sent. Check it in your {name} seller account."
+)
+SKU_GONE_MESSAGE: Final = (
+    "The SKU {sku} is no longer on {name}, so nothing was sent. Check it in your {name} seller "
+    "account."
+)
+SKU_NOT_MADE_MESSAGE: Final = (
+    "{name} never took the SKU {sku}, and an update cannot add it, so nothing was sent. Ask Kuinn "
+    "support."
+)
+
+
+def _sku_stop(prep: Prepared, code: ErrorCode, message: str, sku: str) -> JobFailed:
+    log.info("publish.sku_stopped", listing_id=str(prep.listing.id), code=code.value)
+    return _fail(code, message.format(sku=sku, name=prep.listing.marketplace.capitalize()))
+
+
+async def _shown(
+    adapter: MarketplaceAdapter, item: AdapterListing, skus: Sequence[str]
+) -> dict[str, bool]:
+    """Whether the marketplace has each SKU now, one read each. A read with no usable answer
+    raises its `AdapterError`: it is never taken for a yes or a no."""
+    shown: dict[str, bool] = {}
+    for sku in skus:
         try:
-            await adapter.get_listing(unit.seller_sku, listing_id=item.listing_id)
+            await adapter.get_listing(sku, listing_id=item.listing_id)
         except ListingNotFound:
-            return False
-    return True
+            shown[sku] = False
+        else:
+            shown[sku] = True
+    return shown
+
+
+async def _accepted_skus(ctx: JobContext, prep: Prepared) -> frozenset[str]:
+    async with tenant_uow(ctx.tenant_id) as uow:
+        return await uow.submissions.accepted_skus(prep.listing.id)
+
+
+async def _unanswered(ctx: JobContext, prep: Prepared) -> tuple[bool, frozenset[str]]:
+    """(a `create` of the listing went out with no answer, the SKUs noted as not there before it)."""
+    async with tenant_uow(ctx.tenant_id) as uow:
+        keys = await uow.submissions.unanswered_creates(prep.listing.id)
+    storage = get_storage()
+    noted = [await read_not_there(storage, key) for key in keys]
+    return bool(keys), frozenset().union(*noted)
+
+
+async def _exists_message(ctx: JobContext, prep: Prepared) -> str:
+    async with tenant_uow(ctx.tenant_id) as uow:
+        sent_before = await uow.submissions.latest(prep.listing.id) is not None
+    return SKU_EXISTS_SENT_MESSAGE if sent_before else SKU_EXISTS_MESSAGE
+
+
+async def _require_skus(
+    ctx: JobContext,
+    prep: Prepared,
+    adapter: MarketplaceAdapter,
+    item: AdapterListing,
+    per_sku: Mapping[str, Sequence[str]] | None,
+) -> tuple[str, ...]:
+    """The rule of each SKU this send touches, after one read (module docstring, **One SKU**):
+    returns the SKUs that are not there, or fails the job before anything is sent."""
+    skus = [u.seller_sku for u in item.units() if not per_sku or u.seller_sku in per_sku]
+    if not prep.adopted:
+        accepted = await _accepted_skus(ctx, prep)
+        skus = [sku for sku in skus if sku not in accepted]
+    shown = await _shown(adapter, item, skus)
+    unanswered, noted = False, frozenset[str]()
+    if any(shown.values()) and not prep.adopted:
+        unanswered, noted = await _unanswered(ctx, prep)
+    for sku, there in shown.items():
+        step = sku_rule(accepted=sku in noted, shown=there, adopted=prep.adopted)
+        if step == "stop_exists":
+            message = SKU_UNSURE_MESSAGE if unanswered else await _exists_message(ctx, prep)
+            raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, message, sku)
+        if step == "stop_gone":
+            raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_GONE_MESSAGE, sku)
+        again = whole_item(sku, (per_sku or {}).get(sku, ()))
+        if again and not there and not adapter.makes_missing:
+            raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_NOT_MADE_MESSAGE, sku)
+    return tuple(sku for sku, there in shown.items() if not there)
+
+
+def _read_later(ctx: JobContext, exc: AdapterError) -> RetryableJobError:
+    """A read before a send had no usable answer: nothing is sent or counted, the job is retried."""
+    kind = _kind_of(exc)
+    log.info("publish.read_failed", job_run_id=str(ctx.job_run_id), kind=kind)
+    return RetryableJobError(
+        ErrorCode.RATE_LIMITED if kind == "rate_limited" else ErrorCode.MARKETPLACE_UNAVAILABLE
+    )
+
+
+async def _read_sent_skus(
+    ctx: JobContext, prep: Prepared, adapter: MarketplaceAdapter, item: AdapterListing
+) -> tuple[bool, str | None]:
+    """D8, a `create` that went out with no answer: (the marketplace has every SKU of it, the first
+    SKU found that is not Kuinn's)."""
+    try:
+        shown = await _shown(adapter, item, [u.seller_sku for u in item.units()])
+    except AdapterError as exc:
+        raise _read_later(ctx, exc) from None
+    found = [sku for sku, there in shown.items() if there]
+    if not found:
+        return False, None
+    _, noted = await _unanswered(ctx, prep)
+    return len(found) == len(shown), next((sku for sku in found if sku not in noted), None)
 
 
 async def _aclose(adapter: MarketplaceAdapter) -> None:
@@ -755,15 +879,23 @@ def _only_recorded(
 ) -> dict[str, tuple[str, ...]]:
     """v2-5 W2-A, T66: the paths a row that may send `only` answers for when it is only resolved,
     never sent: these paths (inside the failed ones, if any), never the whole item's image and
-    fact paths. Does not refuse, unlike `_only_per_sku`."""
+    fact paths. A refusal that named no field (`whole_item`) is about all of them, never more.
+    Does not refuse, unlike `_only_per_sku`."""
     if not narrow:
         return {sku: tuple(sorted(paths)) for sku, paths in only.items()}
     # an adopted listing has one item, whatever name the failed paths are kept under
-    every = {p for ps in narrow.values() for p in ps}
-    return {
-        sku: tuple(sorted(set(paths) & (every if prep.adopted else set(narrow.get(sku, ())))))
-        for sku, paths in only.items()
-    }
+    if prep.adopted:
+        every = {p for ps in narrow.values() for p in ps}
+        whole = any(whole_item(sku, ps) for sku, ps in narrow.items())
+        return {
+            sku: tuple(sorted(p for p in ps if whole or p in every)) for sku, ps in only.items()
+        }
+    out: dict[str, tuple[str, ...]] = {}
+    for sku, paths in only.items():
+        failed = narrow.get(sku, ())
+        whole = whole_item(sku, failed)
+        out[sku] = tuple(sorted(p for p in paths if whole or p in failed))
+    return out
 
 
 def _only_per_sku(
@@ -1034,12 +1166,21 @@ async def _publish(
         plan.per_sku,
     )
     _require_resend(prep, plan.per_sku, record)
+    not_there: tuple[str, ...] = ()
+    refused: AdapterError | None = None
+    try:
+        not_there = await _require_skus(ctx, prep, adapter, snapshot_item, plan.per_sku)
+    except (AuthExpired, PermissionDenied) as exc:
+        refused = exc  # the account is refused: the attempt ends as a refused send does
+    except AdapterError as exc:
+        raise _read_later(ctx, exc) from None
     snapshot = snapshot_bytes(
         snapshot_item,
         operation=plan.operation,
         field_paths=plan.per_sku,
         image_tags=_image_tags(prep),
         sent=record,
+        not_there=not_there,
     )
     digest = hashlib.sha256(snapshot).digest()
     key = submission_key(
@@ -1061,6 +1202,9 @@ async def _publish(
     )
     await _write_ahead(ctx, prep, plan, snapshot)
     item = _adapter_listing(prep, image_refs=urls, idempotency_key=key, attempt=plan.attempt)
+    if refused is not None:
+        attempt_ctx = _ctx_for(ctx, prep, plan.submission_id, item, plan.per_sku)
+        return await _on_error(ctx, prep, attempt_ctx, sink, refused, plan.attempt)
     return await _call(
         ctx,
         prep,
@@ -1160,9 +1304,20 @@ async def _on_error(
         # ambiguous or nothing sent: the row stays pending, the next run reads first (CP1)
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE)
     attempt_ctx = await _with_raw(ctx, attempt_ctx, sink)
+    code = decision.error_code or ErrorCode.RATE_LIMITED
+    row = prep.open_row
+    if (
+        row is not None
+        and row.id == attempt_ctx.submission_id
+        and row.operation == "create"
+        and row.sent_at is not None
+    ):
+        # an earlier send of this row had no answer and may still show: the row says so
+        # (`unanswered_creates`); the report, the issue and the task keep this answer's reason
+        decision = dataclasses.replace(decision, error_code=ErrorCode.SUBMISSION_NOT_APPLIED)
     if decision.job_status == "retry":
         await _resolve_error_now(ctx, prep, attempt_ctx, decision)
-        raise RetryableJobError(decision.error_code or ErrorCode.RATE_LIMITED)
+        raise RetryableJobError(code)
     return _finish(attempt_ctx, decision)
 
 
@@ -1190,12 +1345,12 @@ async def _resolve_open(
         prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
     )
     own = row.job_id == ctx.job_run_id
-    if row.sent_at is not None and row.operation == "create":
-        try:
-            found = await _read_all_found(adapter, item)
-        except AdapterError as exc:
-            log.info("publish.read_failed", job_run_id=str(ctx.job_run_id), kind=_kind_of(exc))
-            raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
+    went_out = row.sent_at is not None and row.operation == "create"
+    if went_out:
+        found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
+        if unsure is not None:
+            # the row stays `pending` and uncounted: a later publish reads again
+            raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, unsure)
         if found:
             attempt_ctx = _ctx_for(ctx, prep, row.id, item, per_sku, fence_job=own)
             decision = Decision(
@@ -1211,6 +1366,14 @@ async def _resolve_open(
         # adopted resend carries the diff again (inside the failed paths, if any); it is read
         # here only, so a refusal never leaves an ended job's row unresolved
         resend = per_sku if prep.only is None else _only_per_sku(prep, prep.only, per_sku)
+        if not went_out:
+            try:
+                await _require_skus(ctx, prep, adapter, item, resend)
+            except (AuthExpired, PermissionDenied) as exc:
+                refused = _ctx_for(ctx, prep, row.id, item, resend, fence_job=own)
+                return await _on_error(ctx, prep, refused, sink, exc, row.attempt)
+            except AdapterError as exc:
+                raise _read_later(ctx, exc) from None
         return await _call(
             ctx,
             prep,
@@ -1263,20 +1426,16 @@ async def _resolve_foreign(
 ) -> None:
     """An older version's `pending` row (its job ended) while this job publishes a newer one:
     never resent with this version's content, and never resolved into this version's ledger.
-    A sent `create` whose every SKU is found becomes `accepted` without moving the listing (the
-    next attempt 1's write-ahead supersedes it); anything else becomes `error
+    A sent `create` whose every SKU is found and Kuinn's becomes `accepted` without moving the
+    listing (the next attempt 1's write-ahead supersedes it); anything else becomes `error
     SUBMISSION_NOT_APPLIED`. The 3-attempt count is per version, so no exhaustion here."""
     outcome = "error"
     if row.sent_at is not None and row.operation == "create":
         item = _adapter_listing(
             prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
         )
-        try:
-            found = await _read_all_found(adapter, item)
-        except AdapterError as exc:
-            log.info("publish.read_failed", job_run_id=str(ctx.job_run_id), kind=_kind_of(exc))
-            raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
-        if found:
+        found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
+        if found and unsure is None:
             outcome = "accepted"
     report = None
     if outcome == "error":

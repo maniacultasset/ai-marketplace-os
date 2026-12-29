@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
+from mkos_schemas.enums import Severity
 from tests.adapters.amazon_support import amazon_adapter
 from tests.support.fake_marketplace import build_fake, reset_prefix
 
@@ -127,7 +128,7 @@ async def test_fake_get_control_and_reset_prefix() -> None:
 def _row(code: str = "90220") -> Any:
     from app.adapters.error_map import ErrorMapRow
     from mkos_schemas.codes import ErrorCode
-    from mkos_schemas.enums import ErrorClass, RetryClass, Severity
+    from mkos_schemas.enums import ErrorClass, RetryClass
 
     return ErrorMapRow(
         marketplace="amazon",
@@ -146,7 +147,7 @@ def _row(code: str = "90220") -> Any:
     )
 
 
-async def _read(issues: list[Any], rows: Any = ()) -> Any:
+async def _read(issues: list[Any], rows: Any = (), **how: Any) -> Any:
     from tests.adapters.amazon_support import SELLER
 
     app = build_fake()
@@ -154,8 +155,76 @@ async def _read(issues: list[Any], rows: Any = ()) -> Any:
     sent = _five()
     await adapter.create_listing(sent)
     app.state.fake.spapi_items[(SELLER, sent.seller_sku)]["issues"] = issues
-    got = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id)
+    got = await adapter.get_listing(sent.seller_sku, listing_id=sent.listing_id, **how)
     return got
+
+
+def _exempt(names: list[str], exemption: Any, severity: str = "ERROR") -> dict[str, Any]:
+    return {
+        "code": "90220",
+        "message": "Bad title.",
+        "severity": severity,
+        "attributeNames": names,
+        "enforcements": {
+            "actions": [{"action": "LISTING_SUPPRESSED"}],
+            **({} if exemption is None else {"exemption": exemption}),
+        },
+    }
+
+
+UNTIL = "EXEMPT_UNTIL_EXPIRY_DATE"
+
+
+@pytest.mark.parametrize("names", [[], ["item_name"]], ids=["the item", "a field"])
+@pytest.mark.parametrize(
+    ("exemption", "is_error"),
+    [
+        ({"status": "EXEMPT"}, False),
+        ({"status": UNTIL, "expiryDate": "2999-01-01T00:00:00.000Z"}, False),
+        # no date, or one that cannot be read: the status Amazon gives counts
+        ({"status": UNTIL}, False),
+        ({"status": UNTIL, "expiryDate": "soon"}, False),
+        ({"status": UNTIL, "expiryDate": 5}, False),
+        # the date is over: Amazon enforces the action, whatever the status still says
+        ({"status": UNTIL, "expiryDate": "2020-01-01T00:00:00.000Z"}, True),
+        ({"status": UNTIL, "expiryDate": "2020-01-01T00:00:00"}, True),
+        ({"status": "NOT_EXEMPT"}, True),
+        ({"status": "A_NEW_WORD"}, True),
+        ({}, True),
+        ("EXEMPT", True),
+        (None, True),
+    ],
+)
+async def test_amazon_read_error_with_an_exemption_is_advice(
+    names: list[str], exemption: Any, is_error: bool
+) -> None:
+    """The same answer in the read's state, its fields and its snapshot. The item is not for sale
+    here for another reason (no stock), so only the error could make it refused."""
+    from app.services.monitoring.compare import error_keys
+
+    got = await _read([_exempt(names, exemption)], with_snapshot=True)
+    assert got.snapshot is not None and got.snapshot.normalised_errors is not None
+    kept = error_keys(got.snapshot.normalised_errors)
+    failed = [f.field for f in got.fields if f.status == "failed"]
+    blocking = [e.field for e in got.errors if e.severity is Severity.ERROR]
+    if is_error:
+        assert (got.marketplace_state, got.status) in (
+            ("rejected", "failed"),
+            ("partially_live", "partially_published"),
+        )
+        assert failed == blocking == (["content.title"] if names else ["listing"])
+        assert kept and got.snapshot.suppressed_signal == "listing_suppressed"
+        return
+    assert (got.marketplace_state, got.status) == ("inactive", "published")
+    assert (failed, blocking, kept) == ([], [], {})
+    assert got.snapshot.suppressed_signal is None
+    assert got.errors and got.snapshot.issues[0]["severity"] == "ERROR"  # kept as Amazon said it
+
+
+async def test_amazon_read_error_beside_an_exempt_one_is_still_an_error() -> None:
+    got = await _read([_exempt([], {"status": "EXEMPT"}), _exempt(["item_name"], None)])
+    assert got.status == "partially_published"
+    assert _field(got, "content.title").status == "failed"
 
 
 def _field(got: Any, path: str) -> Any:

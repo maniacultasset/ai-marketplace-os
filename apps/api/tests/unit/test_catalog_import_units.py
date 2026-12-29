@@ -9,6 +9,7 @@ import pytest
 from app.adapters.amazon.client import validate_sku
 from app.adapters.amazon.reports import ReportUnreadable, parse_merchant_listings, parse_price
 from app.adapters.snapshots import CatalogExport, CatalogRow
+from structlog.testing import capture_logs
 
 HEADER = "item-name\titem-description\tlisting-id\tseller-sku\tprice\tquantity\tasin1\tstatus"
 
@@ -56,9 +57,51 @@ def test_short_row_skipped_and_counted_blank_and_duplicate_skus_skipped() -> Non
     assert parsed.malformed == 1
 
 
-def test_invalid_utf8_is_unreadable() -> None:
+@pytest.mark.parametrize("coding", ["none", "utf-8", "cp1252", "other"])
+def test_bytes_of_no_accepted_coding_are_unreadable(coding: str) -> None:
+    """0x81 is no UTF-8 start and no Windows-1252 character."""
     with pytest.raises(ReportUnreadable):
-        parse_merchant_listings(HEADER.encode() + b"\r\n\xff\xfe\tbad\r\n")
+        parse_merchant_listings(HEADER.encode() + b"\r\n\x81\tbad\r\n", coding)
+
+
+@pytest.mark.parametrize(
+    ("lines", "kept", "unread"),
+    [
+        # a line break in the description: two pieces, and neither is taken for a listing
+        (["Kurta\tfirst line", "last line\tL1\tSKU-1\t499.00\t1\tB0AAAAAAA1\tActive"], [], 2),
+        (["Kurta\ta", "b", "", "c\tL1\tSKU-1\t499.00\t1\tB0AAAAAAA1\tActive"], [], 3),
+        # a line break in the name: the second piece still has every cell of its listing
+        (["Red", _row("SKU-1")], ["SKU-1"], 1),
+        # an ASIN cell that is no ASIN: the cells are not where the header says
+        (["x\tL1\tSKU-1\t499.00\t1\tB0AAAAAAA1\tActive"], [], 1),
+    ],
+)
+def test_a_line_break_in_a_cell_costs_that_row_only(
+    lines: list[str], kept: list[str], unread: int
+) -> None:
+    with capture_logs() as logs:
+        parsed = parse_merchant_listings(_tsv(_row("SKU-0"), *lines, _row("SKU-9")))
+    assert [r.seller_sku for r in parsed.rows] == ["SKU-0", *kept, "SKU-9"]
+    assert parsed.malformed == unread
+    assert logs == [
+        {
+            "event": "catalog_report.read",
+            "log_level": "info",
+            "coding": "utf-8",
+            "rows": len(parsed.rows),
+            "rows_unread": unread,
+        }
+    ]
+
+
+def test_a_row_cut_after_a_filled_cell_keeps_its_listing() -> None:
+    cut = _row("SKU-1").removesuffix("\tActive")
+    parsed = parse_merchant_listings(_tsv(cut, "Kurta\t\tL2\tSKU-2"))
+    assert [(r.seller_sku, r.asin, r.price) for r in parsed.rows] == [
+        ("SKU-1", "B0AAAAAAA1", Decimal("499.00")),
+        ("SKU-2", None, None),
+    ]
+    assert parsed.malformed == 0
 
 
 def test_other_locale_header_is_unreadable_naming_the_header_only() -> None:
@@ -88,6 +131,9 @@ def test_devanagari_name_round_trips() -> None:
         ("499.00", Decimal("499.00")),
         ("499", Decimal("499.00")),
         ("499.5", Decimal("499.50")),
+        ("499.0000", Decimal("499.00")),
+        ("499.5000", Decimal("499.50")),
+        ("499.0050", None),
         (" 12.30 ", Decimal("12.30")),
         ("0", Decimal("0.00")),
         ("", None),

@@ -60,12 +60,12 @@ import math
 import re
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
-from typing import Any, Final, Literal, Protocol, get_args, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, get_args, runtime_checkable
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -826,6 +826,12 @@ def issue_text(
 UpdateFields = Sequence[str] | Mapping[str, Sequence[str]]
 
 
+def whole_item(sku: str, paths: Iterable[str]) -> bool:
+    """A failed path that names no field: `listing`, or an item's own `variants[<sku>]`. A retry
+    of it is this whole item again."""
+    return any(p in ("listing", f"variants[{sku}]") for p in paths)
+
+
 def fields_by_sku(item: AdapterListing, fields: UpdateFields) -> dict[str, list[str]]:
     """`update_listing`'s `fields` as {seller_sku: sorted unique paths}. A plain sequence names
     the listing's own seller SKU (D4)."""
@@ -1079,6 +1085,8 @@ class MarketplaceAdapter(ABC):
     return their own typed results (module docstring)."""
 
     marketplace: Marketplace
+    makes_missing: ClassVar[bool] = False
+    """`update_listing` of a `whole_item` makes an item the marketplace never had."""
 
     @abstractmethod
     async def get_listing(

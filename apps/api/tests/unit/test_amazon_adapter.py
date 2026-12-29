@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import uuid
 from datetime import date
 from typing import Any
@@ -365,6 +366,63 @@ async def test_amazon_update_patches_only_given_fields() -> None:
     changed_names = {k for k in after if after[k] != before.get(k)}
     assert changed_names == {"item_name", "color"}
     assert after["product_description"] == before["product_description"]
+
+
+def _loose(app: Any, sku: str, *, invalid: bool) -> None:
+    """Amazon's next answer for the SKU: an error on the item that names no attribute."""
+    app.state.fake.spapi_issues[sku] = [
+        {"code": "77777", "message": "Not now.", "severity": "ERROR", "attributeNames": []}
+    ]
+    if invalid:
+        app.state.fake.spapi_invalid.add(sku)
+
+
+@pytest.mark.parametrize("invalid", [True, False], ids=["refused", "taken with an error"])
+async def test_amazon_update_of_the_whole_item_sends_every_field_it_carries(invalid: bool) -> None:
+    """A refusal that names no field is kept as `listing`: a retry of it is this item again."""
+    from app.adapters.amazon.sent import sent_record
+
+    app = build_fake()
+    adapter = amazon_adapter(app)
+    sent = _five()
+    await adapter.create_listing(sent)
+    _loose(app, sent.seller_sku, invalid=invalid)
+    refused = await adapter.update_listing(sent, fields=["content.title"])
+    failed = [f.field for f in refused.items[0].fields if f.status == "failed"]
+    assert failed == ["listing"]
+
+    app.state.fake.spapi_invalid.clear()
+    again = await adapter.update_listing(sent, fields=failed)
+    bodies = [json.loads(c["body"]) for c in app.state.fake.calls if c["method"] == "PATCH"]
+    names = [p["path"].removeprefix("/attributes/") for p in bodies[-1]["patches"]]
+    assert len(bodies) == 2 and again.status == "published"
+    assert {"item_name", "bullet_point", "product_description", "color"} <= set(names)
+    assert _fields(again)["listing"] == "succeeded"  # so a later retry does not send it again
+    assert set(_fields(again).values()) == {"succeeded"} | (
+        {"skipped"} & set(_fields(again).values())
+    )
+    record = sent_record(sent, operation="patch", fields={sent.seller_sku: failed})
+    assert record is not None
+    assert sorted(record["items"][sent.seller_sku]["attributes"]) == sorted(names)
+
+
+@pytest.mark.parametrize(
+    ("names", "failed"), [([], {"listing"}), (["item_name"], {"content.title"})]
+)
+async def test_amazon_whole_item_refused_again_is_never_kept_as_sent(
+    names: list[str], failed: set[str]
+) -> None:
+    app = build_fake()
+    adapter = amazon_adapter(app)
+    sent = _five()
+    await adapter.create_listing(sent)
+    _loose(app, sent.seller_sku, invalid=True)
+    app.state.fake.spapi_issues[sent.seller_sku][0]["attributeNames"] = names
+    result = await adapter.update_listing(sent, fields=["listing"])
+    found = _fields(result)
+    assert {k for k, v in found.items() if v == "failed"} == failed
+    assert found.get("listing") in (None, "failed")
+    assert "succeeded" not in found.values()
 
 
 async def test_amazon_update_unknown_path_rejected() -> None:

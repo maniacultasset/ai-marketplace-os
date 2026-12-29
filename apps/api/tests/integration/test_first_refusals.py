@@ -19,6 +19,7 @@ from .publish_support import PubWorld, approved, publish_and_run, publish_one, r
 from .review_support import OPERATOR, Made
 from .test_publish_identifiers import _new_version, _set_barcode
 from .test_resolution_lanes import _error, _previewed, _tasks
+from .test_status_sync_not_buyable import _sync
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz", "prev"]
@@ -137,6 +138,39 @@ async def test_the_task_says_what_this_code_needs_and_the_listing_can_go_again(
     await run_job(uuid.UUID(again["job_id"]))
     assert amz.writes() == 2
     assert amz.pub.listing(made.listing_id)["status"] == "published"
+
+
+async def test_a_step_at_amazon_on_a_field_is_told_and_the_listing_is_read_on(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later read shows it: the task names the step at Amazon, nothing is sent, and the listing
+    is for sale again by itself once Amazon has said yes."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    made = await approved(amz.pub)
+    await publish_and_run(api, amz.pub, made)
+    (key,) = [k for k in amz.state.spapi_items if k[1] == _sku(amz.pub, made)]
+    amz.state.spapi_items[key]["issues"] = [
+        {
+            "code": "18299",
+            "message": OWN_WORDS,
+            "severity": "ERROR",
+            "attributeNames": ["item_name"],
+        }
+    ]
+    await _sync(amz.pub, made.listing_id)
+    await _run_queued(amz.pub, made)
+    _id, kind, target, words = _task(amz.pub, made)
+    assert (kind, target.rsplit(".", 1)[1]) == ("permission_decision", "18299")
+    assert "Seller Central" in words
+    row = amz.pub.listing(made.listing_id)
+    assert row["status"] == "published" and row["next_sync_at"] is not None
+
+    amz.state.spapi_items[key]["issues"] = []
+    amz.state.spapi_get[key[1]] = "buyable"
+    await _sync(amz.pub, made.listing_id)
+    row = amz.pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "live")
+    assert amz.writes() == 1
 
 
 @pytest.mark.parametrize("code", ["8571", "4005007", "4005011", "99320"])

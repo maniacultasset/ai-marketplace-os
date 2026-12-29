@@ -42,6 +42,21 @@ def _error_map() -> tuple[Any, ...]:
 ERROR_MAP: tuple[Any, ...] = ()
 
 
+class _AtFirstWrite(httpx.AsyncBaseTransport):
+    """Turns fake switches on when the first PUT or PATCH arrives, so the read before a send does
+    not use them up."""
+
+    def __init__(self, world: AmzWorld, switches: dict[str, Any]) -> None:
+        self.world, self.switches = world, switches
+        self.inner = httpx.ASGITransport(world.app)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method in ("PUT", "PATCH") and self.switches:
+            switches, self.switches = self.switches, {}
+            await self.world.control(**switches)
+        return await self.inner.handle_async_request(request)
+
+
 @dataclass
 class AmzWorld:
     pub: PubWorld
@@ -64,6 +79,9 @@ class AmzWorld:
         ) as client:
             response = await client.post("/__control", json=body)
             assert response.status_code == 200, response.text
+
+    def at_first_write(self, **switches: Any) -> None:
+        self.transport = _AtFirstWrite(self, switches)
 
     def writes(self, sku_prefix: str = "") -> int:
         return sum(
