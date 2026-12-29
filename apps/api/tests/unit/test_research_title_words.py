@@ -7,11 +7,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from app.api.v1.schemas.competitors import TEXT_MAX, TitleWordOut
 from app.core.resolved_facts import Classification
 from app.services.market_data.own_product import own_product
 from app.services.market_data.own_words import text_says
 from app.services.market_data.shown_facts import found_items
-from app.services.market_data.title_words import TitleWord, recurring_words, words_missing
+from app.services.market_data.title_words import (
+    LONGEST,
+    TitleWord,
+    recurring_words,
+    words_missing,
+)
 from tests.support.research_example import ASINS, five, item, product_facts, told
 
 NOW = datetime(2026, 12, 29, tzinfo=UTC)
@@ -141,6 +147,21 @@ def test_a_word_the_text_has_the_other_way_round_is_used(text: str, missing: boo
 def test_what_says_nothing_alone_is_left_out() -> None:
     title = "The Round XL 32 Slim Pack of 2 not faded for 240 GSM Size L"
     assert _words(_titles((title, "RiverTee"), (title, "Oakmark"))) == {}
+
+
+@pytest.mark.parametrize(
+    "run", ["\N{CJK UNIFIED IDEOGRAPH-68C9}" * 240, "x" * 41], ids=["no spaces", "junk"]
+)
+def test_a_run_of_letters_too_long_for_a_word_is_no_word(run: str) -> None:
+    """The answer refuses a word above its cap, and the whole page with it."""
+    found = _words(_titles((f"Soft {run} Tee", "RiverTee"), (f"Soft Tee {run}", "Oakmark")))
+    assert set(found) == {"soft", "tee"}
+    assert LONGEST < TEXT_MAX
+    source = {"source": "amazon_catalog", "at": NOW}
+    for word in found.values():
+        TitleWordOut(
+            text=word.text, products=list(word.products), of=2, in_facts=False, source=source
+        )
 
 
 # ---- does our text say it ----

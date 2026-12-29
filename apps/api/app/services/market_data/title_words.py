@@ -11,7 +11,9 @@ the page is read.
   itself a plain word of clothing (`Cotton`) goes from its own title alone. A name that no product
   of the research has as its brand cannot be known as one;
 - a known phrase counts as one word (`half sleeve`, `navy blue`); a word that says nothing alone
-  (`half`, `fit`), a size, a number, a filler or a word after `not` is left out;
+  (`half`, `fit`), a size, a number, a filler or a word after `not` is left out, and so
+  is a run of more than `LONGEST` letters: the answer refuses a very long word, and the page
+  would not open;
 - one and more than one are one word (`tee`, `tees`), shown in the spelling most titles use.
 
 Each word says whether it is true for the seller's product (`own_words.true_of`). False means "not in
@@ -55,6 +57,7 @@ __all__ = [
 MIN_BRANDS: Final = 2
 WORDS_MAX: Final = 20
 SHORTEST: Final = 3
+LONGEST: Final = 40  # no word of clothing is longer: a script without spaces, or junk
 FILLERS: Final = frozenset(
     [
         "and",
@@ -142,7 +145,7 @@ def _words(title: Sequence[str | None]) -> dict[str, tuple[str, tuple[Meaning, .
         if word is None or at in taken or (at and title[at - 1] in NEGATIONS):
             continue
         plain = word.removesuffix("'s")
-        if len(plain) < SHORTEST or any(ch.isdigit() for ch in plain):
+        if not SHORTEST <= len(plain) <= LONGEST or any(ch.isdigit() for ch in plain):
             continue
         if plain in FILLERS or plain in NEGATIONS or plain in LOOSE:
             continue
