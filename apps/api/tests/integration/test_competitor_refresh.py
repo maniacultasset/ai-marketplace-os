@@ -352,6 +352,25 @@ async def test_pricing_403_stores_role_missing(jobs_db: JobWorld, competitors_on
     assert as_out(row).price_position is None
 
 
+@pytest.mark.parametrize("mode", ["403", "client_error", "oversize"])
+async def test_a_refused_search_with_facts_still_gives_products_and_prices(
+    jobs_db: JobWorld, competitors_on: None, mode: str
+) -> None:
+    tenant, account, listing = world(jobs_db)
+    app = await scripted()
+    await control(app, spapi_market_fail={"catalog_facts_search": mode})
+    use(app)
+    job = await enqueue(tenant, account, listing)
+    await run_job(job)
+    found = job_row(jobs_db, job)
+    assert (found["status"], found["attempt"]) == ("succeeded", 1), found
+    (row,) = sets(jobs_db, listing)
+    assert [i["asin"] for i in row["items"]] == comps(10) and row["pricing"] == "ok"
+    assert row["items"][0]["price"] == {"amount": "499.00", "currency": "INR"}
+    assert all(i.get("attributes", []) == [] for i in row["items"])
+    assert list(row["cannot_measure"]) == ["reviews", "ratings"]
+
+
 async def test_a_catalog_403_stores_access_pending_on_the_first_attempt(
     jobs_db: JobWorld, competitors_on: None
 ) -> None:

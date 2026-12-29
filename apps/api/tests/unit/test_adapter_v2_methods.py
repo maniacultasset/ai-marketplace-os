@@ -1171,10 +1171,13 @@ async def test_catalog_403_is_access_pending_never_a_raise(method: str, operatio
         else:
             got = await adapter.search_comparables(["kurta"], capabilities=_market_matrix())
     assert (got.value, got.reason) == (None, "marketplace_access_pending")
-    assert [(line["event"], line["operation"]) for line in logs] == [
-        ("market_read.role_missing", operation)
+    searches = method == "search_catalog_keywords"
+    assert [(line["event"], line.get("operation")) for line in logs] == [
+        *([("market_read.facts_refused", None)] if searches else []),
+        ("market_read.role_missing", operation),
     ]
-    assert [name for name, _, _ in client.calls] == [method]  # one call, no retry here
+    # the search asks once more without the facts and the images; no other retry here
+    assert [name for name, _, _ in client.calls] == [method] * (2 if searches else 1)
 
 
 @pytest.mark.parametrize(
@@ -1200,7 +1203,8 @@ async def test_unexpected_reply_is_unavailable(method: str, reply: Any) -> None:
             await adapter.search_comparables(["kurta"], capabilities=matrix)
         else:
             await adapter.read_competitive_pricing([MKT_ASIN], capabilities=matrix)
-    assert [name for name, _, _ in client.calls] == [method]
+    times = 2 if method == "search_catalog_keywords" else 1  # once more without the facts
+    assert [name for name, _, _ in client.calls] == [method] * times
 
 
 @pytest.mark.parametrize(

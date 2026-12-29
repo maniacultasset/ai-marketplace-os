@@ -351,9 +351,10 @@ CATALOG_ITEM_INCLUDED: Final = "summaries,classifications,salesRanks,productType
 # V2 week 2 T20: and the attributes and images, still in the one call (searchCatalogItems takes
 # these names together; Amazon's own sample answers so). In that sample they are about 10 KB more
 # an item, 200 KB on a page of 20, and long texts make it more, so the keyword search has its own
-# reply cap, as the listings search has: about 200 KB an item. Past it the search is refused
-# (`ReplyTooLarge`), as past 1 MiB before.
-CATALOG_SEARCH_INCLUDED: Final = f"{CATALOG_ITEM_INCLUDED},relationships,attributes,images"
+# reply cap, as the listings search has: about 200 KB an item. Not seen on amazon.in yet: when it
+# refuses the call with them, or its reply passes the cap, the search is made once more without.
+CATALOG_SEARCH_PLAIN: Final = f"{CATALOG_ITEM_INCLUDED},relationships"
+CATALOG_SEARCH_INCLUDED: Final = f"{CATALOG_SEARCH_PLAIN},attributes,images"
 CATALOG_SEARCH_MAX_BODY: Final = 4 * 1024 * 1024
 PRICING_V0_VERSION: Final = "v0"
 COMPETITIVE_PRICE_PATH: Final = f"/products/pricing/{PRICING_V0_VERSION}/competitivePrice"

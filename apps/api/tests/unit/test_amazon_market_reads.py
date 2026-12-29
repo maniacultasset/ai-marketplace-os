@@ -502,7 +502,9 @@ def _search_item(n: int, **relationship: Any) -> dict[str, Any]:
     return item
 
 
-async def _search(items: list[dict[str, Any]]) -> tuple[tuple[Any, ...], int, list[dict[str, Any]]]:
+async def _search(
+    items: list[dict[str, Any]], **knobs: Any
+) -> tuple[tuple[Any, ...], int, list[dict[str, Any]]]:
     """The found items, the size of the reply in bytes and the calls the fake saw."""
     from app.adapters.capabilities import CapabilityMatrix
     from mkos_schemas.enums import Marketplace
@@ -510,7 +512,7 @@ async def _search(items: list[dict[str, Any]]) -> tuple[tuple[Any, ...], int, li
     from tests.adapters.amazon_support import amazon_adapter
 
     app = build_fake()
-    await _fake_control(app, spapi_catalog_keywords={"tee": items})
+    await _fake_control(app, spapi_catalog_keywords={"tee": items}, **knobs)
     sizes: list[int] = []
 
     class Sized(httpx.ASGITransport):
@@ -579,6 +581,19 @@ async def test_a_very_large_page_is_still_read_in_one_call() -> None:
     assert 2 * MAX_BODY < size < CATALOG_SEARCH_MAX_BODY
     assert len(calls) == 1 and len(found) == 20
     assert all(dict(i.attributes)["image_count"] == "7" for i in found)
+
+
+@pytest.mark.parametrize("mode", ["403", "client_error", "oversize"])
+async def test_a_refused_search_with_facts_is_asked_once_more_without_them(mode: str) -> None:
+    """Nobody has seen yet that amazon.in gives the facts and the pictures of other sellers'
+    products. When it does not, the seller still gets the products."""
+    found, _, calls = await _search(
+        [_described(1), _described(2)], spapi_market_fail={"catalog_facts_search": mode}
+    )
+    assert [i.parent_asin for i in found] == ["B0PARENT01"] * 2
+    assert all(i.attributes == () for i in found)
+    plain = [c for c in calls if "attributes" not in c["query"]]
+    assert len(plain) == 1 and "relationships" in plain[0]["query"]
 
 
 async def test_twenty_parents_with_two_thousand_children_fit_the_clients_cap() -> None:

@@ -141,11 +141,12 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   `GET /products/pricing/v0/items/{asin}/offers` (getItemOffers; `MarketplaceId` and
   `ItemCondition` required, else 400) answers `{payload}` as scripted by `/__control
   spapi_item_offers {asin: payload}` (sticky), else one with an empty `Summary` and no offer.
-  `/__control spapi_market_fail {op: mode}` (op `catalog_item_get`, `pricing_competitive_get` or
+  `/__control spapi_market_fail {op: mode}` (op `catalog_facts_search`: the keyword search, only
+  when it asks for `attributes`, a guess at a real refusal; `catalog_item_get`, `pricing_competitive_get` or
   `pricing_item_offers_get`; sticky, or `{mode, times}` for the next n calls): `403`
   (`Unauthorized`), `429` (`QuotaExceeded` with `Retry-After: 1`), `500` (`InternalFailure`),
   `client_error` (pricing: every item's `status` is `ClientError`; catalog: 400
-  `InvalidInput`), `non_inr` (pricing: every amount in USD). `POST /__control/reset
+  `InvalidInput`), `oversize` (`catalog_facts_search`: more than 4 MiB), `non_inr` (pricing: every amount in USD). `POST /__control/reset
   {"market": true}` clears all four knobs. The reads are recorded in `/__calls` and have
   quota buckets (`QUOTAS`: 2/s burst 2, and 0.5/s burst 1 for each pricing read).
 - The Amazon connection check: Sellers v1 `GET /sellers/v1/marketplaceParticipations` (no query)
@@ -2066,6 +2067,14 @@ def _catalog_keywords(state: FakeState, request: Request) -> Response:
     for word in words:
         items += state.spapi_catalog_keywords.get(word, [])
     asked = params.get("includedData", "").split(",")
+    if "attributes" in asked:
+        mode = _market_fault(state, "catalog_facts_search")
+        if (fault := _fault_reply(mode)) is not None:
+            return fault
+        if mode == "client_error":
+            return _errors("InvalidInput", "Invalid includedData.", 400)
+        if mode == "oversize":
+            return JSONResponse({"items": [], "pad": "x" * OVERSIZE_PAGE})
     left_out = {"relationships", "attributes", "images"} - set(asked)
     items = [{k: v for k, v in item.items() if k not in left_out} for item in items]
     size_text = params.get("pageSize", "10")
@@ -2307,9 +2316,15 @@ CATALOG_ITEM_ROUTE: Final = "/catalog/2022-04-01/items/{asin}"
 COMPETITIVE_PRICE_ROUTE: Final = "/products/pricing/v0/competitivePrice"
 ITEM_OFFERS_ROUTE: Final = "/products/pricing/v0/items/{asin}/offers"
 MARKET_OPS: Final = frozenset(
-    {"catalog_item_get", "pricing_competitive_get", "pricing_item_offers_get"}
+    {
+        "catalog_facts_search",
+        "catalog_item_get",
+        "pricing_competitive_get",
+        "pricing_item_offers_get",
+    }
 )
-MARKET_FAULTS: Final = frozenset({"403", "429", "500", "client_error", "non_inr"})
+MARKET_FAULTS: Final = frozenset({"403", "429", "500", "client_error", "non_inr", "oversize"})
+OVERSIZE_PAGE: Final = 4 * 1024 * 1024 + 1
 ITEM_CONDITIONS: Final = frozenset({"New", "Used", "Collectible", "Refurbished", "Club"})
 FAKE_PRICE_SELLER: Final = "A3FAKEPRICESELLER"
 _FAKE_ASIN: Final = re.compile(r"[A-Z0-9]{10}", re.ASCII)
