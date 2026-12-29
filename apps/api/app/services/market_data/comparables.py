@@ -23,7 +23,8 @@ read and stores what comes back. Every function is total and deterministic on it
   product type or another one, is the seller's own (the anchor or own ASIN), carries the
   seller's own brand (NFKC, trimmed, case-folded; a candidate with no brand is kept), or repeats
   an ASIN. Order with the product's own facts (`own_facts`, `similar.closest`): an item for a
-  clear other gender is out, then the same gender first, then the most shared facts, then the
+  clear other gender is out, then the same gender first, then the most shared facts (from the
+  items' titles and attributes), then the
   sales rank, and the sizes of one product (and its colours, when the marketplace files them as
   one family) count once; `spares` holds each kept item's other ones, best first, so that a priced one can stand for the product. Without them: sales rank in the anchor's
   node ascending (none last), then ASIN.

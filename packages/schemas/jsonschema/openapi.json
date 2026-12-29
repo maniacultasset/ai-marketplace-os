@@ -143,6 +143,66 @@
         "title": "AdoptOut",
         "type": "object"
       },
+      "AdviceOut": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the seller can act: `product_facts` (edit the product), `listing_text` (edit the listing) or `photos`. Null when there is nothing to open.",
+            "title": "Action"
+          },
+          "kind": {
+            "description": "`price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three times. Show an unknown one with its text alone.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "products": {
+            "description": "The ASINs of `items` it rests on.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/FactSourceOut"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          },
+          "text": {
+            "description": "A fixed sentence in plain English, ready to show.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text",
+          "products",
+          "sources"
+        ],
+        "title": "AdviceOut",
+        "type": "object"
+      },
       "AffectedListingOut": {
         "properties": {
           "listing_id": {
@@ -2834,6 +2894,208 @@
         "title": "BrandVoiceOut",
         "type": "object"
       },
+      "BriefFactOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs that show this fact.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The seller's own value. Null: not told, so it is not to be written. It is never the value of another product.",
+            "title": "Value"
+          },
+          "value_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "products",
+          "of",
+          "source"
+        ],
+        "title": "BriefFactOut",
+        "type": "object"
+      },
+      "BriefOut": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_words": {
+            "description": "For the writer: words of similar titles that are true for this product.",
+            "items": {
+              "$ref": "#/components/schemas/TitleWordOut"
+            },
+            "maxItems": 20,
+            "title": "Allowed Words",
+            "type": "array"
+          },
+          "facts_first": {
+            "description": "For the writer: the facts to show first, most shown first.",
+            "items": {
+              "$ref": "#/components/schemas/BriefFactOut"
+            },
+            "maxItems": 20,
+            "title": "Facts First",
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/GapOut"
+            },
+            "maxItems": 20,
+            "title": "Gaps",
+            "type": "array"
+          },
+          "photo_advice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdviceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceRangeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactSourceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "products": {
+            "description": "How many similar products it rests on.",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Products",
+            "type": "integer"
+          },
+          "special": {
+            "description": "For the writer: what the seller's product has and few of the others show.",
+            "items": {
+              "$ref": "#/components/schemas/SpecialFactOut"
+            },
+            "maxItems": 20,
+            "title": "Special",
+            "type": "array"
+          },
+          "usual_images": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsualImagesOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "products"
+        ],
+        "title": "BriefOut",
+        "type": "object"
+      },
+      "BriefRefusedOut": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "`facts_first`, `allowed_words` or `special`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "name": {
+            "description": "The fact, or the word, that stopped the brief.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "why": {
+            "description": "`another_brand`: it holds the name of a brand of the research. `copied_text`: it has the same words as the title of another product.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "name",
+          "why",
+          "text"
+        ],
+        "title": "BriefRefusedOut",
+        "type": "object"
+      },
       "CanonicalListing": {
         "properties": {
           "attribute_sources": {
@@ -3899,6 +4161,7 @@
             "type": "string"
           },
           "attributes": {
+            "description": "What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out.",
             "items": {
               "$ref": "#/components/schemas/ComparableAttribute"
             },
@@ -4067,6 +4330,17 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "insights": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchInsightsOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the products show, what the seller's product lacks beside them, the advice and the brief. Worked out at each read from this research and the product as it is now. Null when `items` is empty or the product is gone."
           },
           "items": {
             "items": {
@@ -5880,6 +6154,66 @@
           "released"
         ],
         "title": "FixesAppliedOut",
+        "type": "object"
+      },
+      "GapOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "result": {
+            "description": "`not_in_text`: the seller told it, and the title, bullets and description do not say it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it does not apply to this product, so there is nothing to do.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Result",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "result",
+          "text",
+          "products",
+          "of",
+          "source"
+        ],
+        "title": "GapOut",
         "type": "object"
       },
       "Gate": {
@@ -18915,6 +19249,93 @@
         "title": "RequirementsOut",
         "type": "object"
       },
+      "ResearchInsightsOut": {
+        "additionalProperties": false,
+        "properties": {
+          "advice": {
+            "items": {
+              "$ref": "#/components/schemas/AdviceOut"
+            },
+            "maxItems": 10,
+            "title": "Advice",
+            "type": "array"
+          },
+          "brief": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when it was refused: `brief_refused` says why."
+          },
+          "brief_refused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefRefusedOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "facts": {
+            "description": "The facts that more than half of the products show, most shown first.",
+            "items": {
+              "$ref": "#/components/schemas/SeenFactOut"
+            },
+            "maxItems": 20,
+            "title": "Facts",
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/GapOut"
+            },
+            "maxItems": 20,
+            "title": "Gaps",
+            "type": "array"
+          },
+          "text_note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the product has no listing text yet. Then no gap is `not_in_text`. Null when there is a text.",
+            "title": "Text Note"
+          },
+          "usual_images": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsualImagesOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when fewer than 2 counts are known. Null is not known, never 0."
+          },
+          "words": {
+            "description": "Words that products of at least 2 brands use in their titles, most used first. No brand of the research is among them.",
+            "items": {
+              "$ref": "#/components/schemas/TitleWordOut"
+            },
+            "maxItems": 20,
+            "title": "Words",
+            "type": "array"
+          }
+        },
+        "title": "ResearchInsightsOut",
+        "type": "object"
+      },
       "ResetLinkOut": {
         "properties": {
           "expires_at": {
@@ -19335,6 +19756,62 @@
           "enforcement"
         ],
         "title": "SecurityOut",
+        "type": "object"
+      },
+      "SeenFactOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "The fact in the seller's words, as `sleeve length`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "of": {
+            "description": "How many products were looked at: `4 of 5`.",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs of `items` that show it.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "state": {
+            "description": "How it is with the seller's product. `in_text`: the listing text says it. `no_text`: the seller told it, and there is no listing text yet. `varies`: it differs between sizes or colours. `not_in_text`, `not_told`, `not_applicable`: see `gaps`. Show an unknown one as no state.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "products",
+          "of",
+          "state",
+          "source"
+        ],
+        "title": "SeenFactOut",
         "type": "object"
       },
       "Severity": {
@@ -20645,6 +21122,52 @@
         "title": "SnapshotPrice",
         "type": "object"
       },
+      "SpecialFactOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "products": {
+            "description": "The ASINs that show the same value; often none.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "value": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "value",
+          "products",
+          "source"
+        ],
+        "title": "SpecialFactOut",
+        "type": "object"
+      },
       "StepUpOut": {
         "description": "A new access token only: swap it in and keep the stored refresh token.",
         "properties": {
@@ -21829,6 +22352,50 @@
         "title": "TenantPatch",
         "type": "object"
       },
+      "TitleWordOut": {
+        "additionalProperties": false,
+        "properties": {
+          "in_facts": {
+            "description": "True: the word is true for the seller's product. False: it is not in the seller's facts. That does not mean that it is wrong.",
+            "title": "In Facts",
+            "type": "boolean"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs whose title uses it.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          },
+          "text": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "products",
+          "of",
+          "in_facts",
+          "source"
+        ],
+        "title": "TitleWordOut",
+        "type": "object"
+      },
       "TokenResponse": {
         "properties": {
           "access_token": {
@@ -22131,6 +22698,44 @@
           "bytes"
         ],
         "title": "UploadUrlRequest",
+        "type": "object"
+      },
+      "UsualImagesOut": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "The usual number of pictures: the middle one of the known counts.",
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "of": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Of",
+            "type": "integer"
+          },
+          "products": {
+            "description": "The ASINs whose number of pictures is known.",
+            "items": {
+              "pattern": "^[A-Z0-9]{10}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Products",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSourceOut"
+          }
+        },
+        "required": [
+          "count",
+          "products",
+          "of",
+          "source"
+        ],
+        "title": "UsualImagesOut",
         "type": "object"
       },
       "ValidateRequest": {
@@ -42276,31 +42881,622 @@
                     ],
                     "fetched_at": "2026-12-18T09:30:00Z",
                     "id": "2a4c6e80-1b3d-4f5a-9c7e-8d0f1a2b3c4d",
-                    "items": [
-                      {
-                        "asin": "B0SHIRT001",
-                        "attributes": [],
-                        "brand": "Other Brand",
-                        "cannot_measure": [],
-                        "facts_source": {
-                          "at": "2026-12-18T09:30:00Z",
-                          "source": "amazon_catalog"
+                    "insights": {
+                      "advice": [
+                        {
+                          "kind": "price",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_price"
+                            },
+                            {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          ],
+                          "text": "Your price of ₹699 is in the range, above the median. Similar products cost ₹499 to ₹899, and the median is ₹649. Show in the photos and the text what makes yours worth it."
                         },
-                        "price": {
-                          "amount": "499.00",
-                          "currency": "INR"
+                        {
+                          "kind": "facts",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Most similar products show the fit and the fabric. You told us yours: say it clearly in the title and the text."
+                        },
+                        {
+                          "action": "product_facts",
+                          "kind": "facts",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Most similar products show the sleeve length and the pattern. You did not tell us yours. Add it to the product if you know it."
+                        },
+                        {
+                          "action": "photos",
+                          "kind": "photos",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Similar products usually have 6 pictures. Yours has 2. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+                        },
+                        {
+                          "kind": "words",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "These words come back in similar titles and are true for your product: men, cotton, oversized, t-shirt, tee. Use them naturally in the title and the details."
+                        },
+                        {
+                          "kind": "stand_out",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          ],
+                          "text": "Stand out with what is real in your product: 240 GSM, colour Black. Do not copy the text or the photos of other sellers."
+                        }
+                      ],
+                      "brief": {
+                        "allowed_words": [
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "men"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "cotton"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "oversized"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "t-shirt"
+                          },
+                          {
+                            "in_facts": true,
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT002",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "tee"
+                          }
+                        ],
+                        "facts_first": [
+                          {
+                            "label": "fit",
+                            "name": "fit",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT004",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "value": "Oversized",
+                            "value_source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          },
+                          {
+                            "label": "fabric",
+                            "name": "fabric",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "value": "Cotton",
+                            "value_source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            }
+                          },
+                          {
+                            "label": "sleeve length",
+                            "name": "sleeve",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT004",
+                              "B0SHIRT005"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          },
+                          {
+                            "label": "pattern",
+                            "name": "pattern",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          }
+                        ],
+                        "gaps": [
+                          {
+                            "label": "sleeve length",
+                            "name": "sleeve",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT003",
+                              "B0SHIRT004",
+                              "B0SHIRT005"
+                            ],
+                            "result": "not_told",
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "4 of 5 similar products show the sleeve length. You did not tell us yours. Add it if you know it."
+                          },
+                          {
+                            "label": "pattern",
+                            "name": "pattern",
+                            "of": 5,
+                            "products": [
+                              "B0SHIRT001",
+                              "B0SHIRT002",
+                              "B0SHIRT003",
+                              "B0SHIRT004"
+                            ],
+                            "result": "not_told",
+                            "source": {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            },
+                            "text": "4 of 5 similar products show the pattern. You did not tell us yours. Add it if you know it."
+                          }
+                        ],
+                        "photo_advice": {
+                          "action": "photos",
+                          "kind": "photos",
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "sources": [
+                            {
+                              "at": "2026-12-18T09:30:00Z",
+                              "source": "amazon_catalog"
+                            }
+                          ],
+                          "text": "Similar products usually have 6 pictures. Yours has 2. Add photos that show the back, the fabric up close, the fit when worn and the size chart."
+                        },
+                        "price_range": {
+                          "max": {
+                            "amount": "899.00",
+                            "currency": "INR"
+                          },
+                          "median": {
+                            "amount": "649.00",
+                            "currency": "INR"
+                          },
+                          "min": {
+                            "amount": "499.00",
+                            "currency": "INR"
+                          }
                         },
                         "price_source": {
                           "at": "2026-12-18T09:30:00Z",
                           "source": "amazon_price"
                         },
-                        "product_type": "SHIRT",
-                        "sales_rank": 210,
-                        "title": "Men's oversized cotton T-shirt"
+                        "products": 5,
+                        "special": [
+                          {
+                            "label": "GSM",
+                            "name": "gsm",
+                            "products": [
+                              "B0SHIRT004"
+                            ],
+                            "source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            },
+                            "value": "240 GSM"
+                          },
+                          {
+                            "label": "colour",
+                            "name": "color",
+                            "products": [],
+                            "source": {
+                              "at": "2026-12-18T09:00:00Z",
+                              "source": "kuinn"
+                            },
+                            "value": "Black"
+                          }
+                        ],
+                        "usual_images": {
+                          "count": 6,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          }
+                        }
                       },
+                      "facts": [
+                        {
+                          "label": "fit",
+                          "name": "fit",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "no_text"
+                        },
+                        {
+                          "label": "fabric",
+                          "name": "fabric",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "no_text"
+                        },
+                        {
+                          "label": "sleeve length",
+                          "name": "sleeve",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "not_told"
+                        },
+                        {
+                          "label": "pattern",
+                          "name": "pattern",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "state": "not_told"
+                        }
+                      ],
+                      "gaps": [
+                        {
+                          "label": "sleeve length",
+                          "name": "sleeve",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "result": "not_told",
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "4 of 5 similar products show the sleeve length. You did not tell us yours. Add it if you know it."
+                        },
+                        {
+                          "label": "pattern",
+                          "name": "pattern",
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "result": "not_told",
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "4 of 5 similar products show the pattern. You did not tell us yours. Add it if you know it."
+                        }
+                      ],
+                      "text_note": "This product has no listing text yet, so nothing can be missing from it.",
+                      "usual_images": {
+                        "count": 6,
+                        "of": 5,
+                        "products": [
+                          "B0SHIRT001",
+                          "B0SHIRT002",
+                          "B0SHIRT003",
+                          "B0SHIRT004",
+                          "B0SHIRT005"
+                        ],
+                        "source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        }
+                      },
+                      "words": [
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "men"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "cotton"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT002",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "oversized"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003",
+                            "B0SHIRT004"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "t-shirt"
+                        },
+                        {
+                          "in_facts": false,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT001",
+                            "B0SHIRT003"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "half sleeve"
+                        },
+                        {
+                          "in_facts": false,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT004",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "premium"
+                        },
+                        {
+                          "in_facts": true,
+                          "of": 5,
+                          "products": [
+                            "B0SHIRT002",
+                            "B0SHIRT005"
+                          ],
+                          "source": {
+                            "at": "2026-12-18T09:30:00Z",
+                            "source": "amazon_catalog"
+                          },
+                          "text": "tee"
+                        }
+                      ]
+                    },
+                    "items": [
                       {
-                        "asin": "B0SHIRT002",
-                        "attributes": [],
+                        "asin": "B0SHIRT001",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Oversized"
+                          },
+                          {
+                            "name": "fabric",
+                            "value": "100% Cotton"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Half Sleeve"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Solid"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "6"
+                          }
+                        ],
+                        "brand": "RiverTee",
                         "cannot_measure": [],
                         "facts_source": {
                           "at": "2026-12-18T09:30:00Z",
@@ -42315,12 +43511,156 @@
                           "source": "amazon_price"
                         },
                         "product_type": "SHIRT",
+                        "sales_rank": 210,
+                        "title": "RiverTee Men's Oversized Cotton T-Shirt Half Sleeve Solid"
+                      },
+                      {
+                        "asin": "B0SHIRT002",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Oversized"
+                          },
+                          {
+                            "name": "fabric",
+                            "value": "Cotton"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Printed"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "6"
+                          }
+                        ],
+                        "brand": "Northlane",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "499.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
                         "sales_rank": 95,
-                        "title": "Men's black T-shirt"
+                        "title": "Northlane Oversized Fit Printed Tee for Men"
                       },
                       {
                         "asin": "B0SHIRT003",
-                        "attributes": [],
+                        "attributes": [
+                          {
+                            "name": "fabric",
+                            "value": "Cotton"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Half Sleeve"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Solid"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "5"
+                          }
+                        ],
+                        "brand": "Bluefinch",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "599.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 430,
+                        "title": "Bluefinch Men Cotton T Shirt with Half Sleeves"
+                      },
+                      {
+                        "asin": "B0SHIRT004",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Oversized"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Short Sleeve"
+                          },
+                          {
+                            "name": "pattern",
+                            "value": "Solid"
+                          },
+                          {
+                            "name": "gsm",
+                            "value": "240"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "7"
+                          }
+                        ],
+                        "brand": "Oakmark",
+                        "cannot_measure": [],
+                        "facts_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_catalog"
+                        },
+                        "price": {
+                          "amount": "749.00",
+                          "currency": "INR"
+                        },
+                        "price_source": {
+                          "at": "2026-12-18T09:30:00Z",
+                          "source": "amazon_price"
+                        },
+                        "product_type": "SHIRT",
+                        "sales_rank": 640,
+                        "title": "Oakmark Premium Oversized Tshirt for Men"
+                      },
+                      {
+                        "asin": "B0SHIRT005",
+                        "attributes": [
+                          {
+                            "name": "fit",
+                            "value": "Relaxed Fit"
+                          },
+                          {
+                            "name": "fabric",
+                            "value": "Cotton"
+                          },
+                          {
+                            "name": "sleeve",
+                            "value": "Half Sleeve"
+                          },
+                          {
+                            "name": "neck",
+                            "value": "Crew Neck"
+                          },
+                          {
+                            "name": "color",
+                            "value": "White"
+                          },
+                          {
+                            "name": "image_count",
+                            "value": "8"
+                          }
+                        ],
+                        "brand": "Saltroad",
                         "cannot_measure": [],
                         "facts_source": {
                           "at": "2026-12-18T09:30:00Z",
@@ -42335,8 +43675,8 @@
                           "source": "amazon_price"
                         },
                         "product_type": "SHIRT",
-                        "sales_rank": 430,
-                        "title": "Men's heavy cotton T-shirt"
+                        "sales_rank": 820,
+                        "title": "Saltroad Premium Heavy Cotton Tee"
                       }
                     ],
                     "partial": false,

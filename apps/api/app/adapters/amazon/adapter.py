@@ -1080,7 +1080,7 @@ class AmazonAdapter(MarketplaceAdapter):
         rank_node: str | None = None,
     ) -> MarketRead[tuple[CatalogItemRead, ...]]:
         """One page (`max_pages=1`) of searchCatalogItems by keywords, asking for the product
-        type and the family (`CATALOG_SEARCH_INCLUDED`), once the `catalog_search` cell is
+        type, the family, the facts and the images (`CATALOG_SEARCH_INCLUDED`), once the `catalog_search` cell is
         usable. A 403 after the fresh token is `marketplace_access_pending`, as for `read_catalog_item`.
         """
         reason = market_gate(self.marketplace, capabilities, "catalog_search")

@@ -91,7 +91,9 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   default 300 KiB, so a padded page of 20 passes 4 MiB and one of 10 fits);
   `spapi_search_paginate n` pages the search at n items (`nextToken` `p<offset>`). The Catalog
   Items route also takes `keywords` (XOR `identifiers`, else 400; `classificationIds` only with
-  keywords), answering `spapi_catalog_keywords {keyword: [items]}` (`nextToken` `k<offset>`).
+  keywords), answering `spapi_catalog_keywords {keyword: [items]}` (`nextToken` `k<offset>`); an
+  item's `relationships`, `attributes` and `images` only when `includedData` names them.
+  `catalog_attributes` and `catalog_images` build the last two as Amazon gives them.
 - v2-1 T13 (Reports 2021-06-30): `POST /reports/2021-06-30/reports` needs a known `reportType`
   and one marketplace id (body sha256 in `/__calls`), and answers 202 `{reportId}` (sequential
   digits). `GET .../reports/{id}` walks the states scripted by `/__control spapi_report {states:
@@ -2017,10 +2019,41 @@ def _listings_search(state: FakeState, request: Request) -> Response:
     return JSONResponse(body)
 
 
+def catalog_attributes(**values: Any) -> dict[str, Any]:
+    """The `attributes` of a scripted catalog item: a text or number, or a list of them, each in
+    the shape of Amazon's sample (`{value, language_tag?, marketplace_id}`)."""
+
+    def entry(value: Any) -> dict[str, Any]:
+        tag = {"language_tag": "en_IN"} if isinstance(value, str) else {}
+        return {"value": value, "marketplace_id": MARKETPLACE_ID, **tag}
+
+    return {
+        name: [entry(v) for v in (value if isinstance(value, list) else [value])]
+        for name, value in values.items()
+    }
+
+
+def catalog_images(count: int, *, swatch: bool = True) -> list[dict[str, Any]]:
+    """The `images` of a scripted catalog item with `count` pictures. As in Amazon's sample each
+    picture is there in two sizes; `swatch` adds the small colour picture."""
+    variants = ["MAIN", *(f"PT{n:02d}" for n in range(1, 9))][:count]
+    images = [
+        {
+            "variant": variant,
+            "link": f"https://m.media-amazon.com/images/I/{variant}-{side}.jpg",
+            "height": side,
+            "width": side,
+        }
+        for variant in [*variants, *(["SWCH"] if swatch else [])]
+        for side in (2560, 500)
+    ]
+    return [{"marketplaceId": MARKETPLACE_ID, "images": images}]
+
+
 def _catalog_keywords(state: FakeState, request: Request) -> Response:
     """searchCatalogItems by keywords: `keywords` XOR `identifiers`; `classificationIds` only
     with keywords. Items come from `spapi_catalog_keywords {keyword: [items]}`; their
-    `relationships` are left out unless `includedData` names them."""
+    `relationships`, `attributes` and `images` are left out unless `includedData` names them."""
     params = request.query_params
     if "keywords" not in params:
         return _errors("InvalidInput", "classificationIds needs keywords", 400)
@@ -2032,8 +2065,9 @@ def _catalog_keywords(state: FakeState, request: Request) -> Response:
     items: list[dict[str, Any]] = []
     for word in words:
         items += state.spapi_catalog_keywords.get(word, [])
-    if "relationships" not in params.get("includedData", "").split(","):  # only when asked for
-        items = [{k: v for k, v in item.items() if k != "relationships"} for item in items]
+    asked = params.get("includedData", "").split(",")
+    left_out = {"relationships", "attributes", "images"} - set(asked)
+    items = [{k: v for k, v in item.items() if k not in left_out} for item in items]
     size_text = params.get("pageSize", "10")
     token = params.get("pageToken")
     if not size_text.isdigit() or not 1 <= int(size_text) <= 20:

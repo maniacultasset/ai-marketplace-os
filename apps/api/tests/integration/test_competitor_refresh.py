@@ -29,7 +29,7 @@ from app.workers.policy import lock_for
 from mkos_schemas.enums import JobKind
 from psycopg.types.json import Jsonb
 from tests.adapters.amazon_support import amazon_adapter
-from tests.support.fake_marketplace import build_fake
+from tests.support.fake_marketplace import build_fake, catalog_attributes, catalog_images
 
 from . import factories as f
 from .conftest import LOCAL_HOSTS
@@ -671,6 +671,49 @@ async def test_the_products_facts_choose_the_similar_products(
     assert all(i["price"] == {"amount": "499.00", "currency": "INR"} for i in row["items"])
     seen = await calls(app)
     assert [c["method"] for c in seen] == ["GET"] * 4
+    as_out(row)
+
+
+async def test_the_attributes_choose_the_similar_products_and_are_stored(
+    jobs_db: JobWorld, competitors_on: None
+) -> None:
+    """V2 week 2 T20, T27: no title says a fact. The attributes and the images of the one search
+    put the cotton and oversized shirt first, leave the women's one out, and are stored."""
+    says: dict[str, dict[str, Any]] = {
+        "B0WOMEN001": {"department": "Women", "fabric_type": "Cotton", "fit_type": "Oversized"},
+        "B0SLIM0001": {"department": "Men", "fabric_type": "Polyester", "fit_type": "Slim"},
+        "B0OURS0001": {"department": "Men", "fabric_type": "100% Cotton", "fit_type": "Oversized"},
+    }
+    rows = [
+        raw_item(asin, rank, title=f"Everyday Shirt No {rank}")
+        | {"attributes": catalog_attributes(**facts), "images": catalog_images(5 + rank)}
+        for rank, (asin, facts) in enumerate(says.items(), 1)
+    ]
+    app = await scripted()
+    await control(
+        app,
+        spapi_catalog_keywords={"linen": rows},
+        spapi_pricing={a: {"amount": "499.00"} for a in says},
+    )
+    use(app)
+    tenant, account, listing = world(
+        jobs_db,
+        category="tshirts",
+        gender="men",
+        attributes={"fit": f.fact(value="Oversized"), "fabric_type": f.fact(value="100% Cotton")},
+    )
+    await run_job(await enqueue(tenant, account, listing))
+    (row,) = sets(jobs_db, listing)
+    assert [i["asin"] for i in row["items"]] == ["B0OURS0001", "B0SLIM0001"]
+    assert {a["name"]: a["value"] for a in row["items"][0]["attributes"]} == {
+        "gender": "men",
+        "fit": "Oversized",
+        "fabric": "100% Cotton",
+        "image_count": "8",
+    }
+    assert "http" not in str(row["items"])  # no picture of another seller
+    seen = await calls(app)
+    assert [c["method"] for c in seen] == ["GET"] * 4  # as many as before
     as_out(row)
 
 

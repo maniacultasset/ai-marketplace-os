@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from app.api.v1.health_stub import stub_scan
+from app.api.v1.research_example import RESEARCH_INSIGHTS, RESEARCH_ITEMS
 
 T0: Final = "2026-10-05T09:30:00Z"
 T1: Final = "2026-10-05T09:31:00Z"
@@ -2704,42 +2705,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                 "anchor_asin": None,
                 "query": ["men oversized cotton t-shirts", "men black t-shirts"],
                 "own": None,
-                "items": [
-                    {
-                        "asin": "B0SHIRT001",
-                        "title": "Men's oversized cotton T-shirt",
-                        "brand": "Other Brand",
-                        "product_type": "SHIRT",
-                        "sales_rank": 210,
-                        "price": {"amount": "499.00", "currency": "INR"},
-                        "attributes": [],
-                        "cannot_measure": [],
-                        "facts_source": _FROM_CATALOG,
-                        "price_source": _FROM_PRICE_READ,
-                    },
-                    {
-                        "asin": "B0SHIRT002",
-                        "title": "Men's black T-shirt",
-                        "product_type": "SHIRT",
-                        "sales_rank": 95,
-                        "price": {"amount": "649.00", "currency": "INR"},
-                        "attributes": [],
-                        "cannot_measure": [],
-                        "facts_source": _FROM_CATALOG,
-                        "price_source": _FROM_PRICE_READ,
-                    },
-                    {
-                        "asin": "B0SHIRT003",
-                        "title": "Men's heavy cotton T-shirt",
-                        "product_type": "SHIRT",
-                        "sales_rank": 430,
-                        "price": {"amount": "899.00", "currency": "INR"},
-                        "attributes": [],
-                        "cannot_measure": [],
-                        "facts_source": _FROM_CATALOG,
-                        "price_source": _FROM_PRICE_READ,
-                    },
-                ],
+                "items": RESEARCH_ITEMS,
                 "pricing": "ok",
                 "partial": False,
                 "price_range": {
@@ -2756,6 +2722,7 @@ SUCCESS_EXAMPLES: Final[Mapping[str, Any]] = MappingProxyType(
                     "own_source": {"source": "kuinn", "at": "2026-12-18T09:00:00Z"},
                 },
                 "cannot_measure": ["reviews", "ratings"],
+                "insights": RESEARCH_INSIGHTS,
             },
             "cannot_measure": [],
             "last_refresh": {

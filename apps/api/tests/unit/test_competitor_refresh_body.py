@@ -223,6 +223,27 @@ async def test_the_products_facts_choose_what_is_stored_and_priced() -> None:
     as_out(row)
 
 
+async def test_the_attributes_choose_what_is_stored_and_are_stored_with_it() -> None:
+    """V2 week 2 T20, T27: no title says a fact. What the seller has not said is no fact of the
+    seller's: the stored attributes stay with the found item."""
+
+    def shirt(asin: str, rank: int, **says: str) -> CatalogItemRead:
+        return item(asin, rank, attributes=tuple(says.items()))
+
+    found = (
+        shirt("B0WOMEN001", 1, gender="women", fabric="Cotton", fit="Oversized"),
+        shirt("B0SLIM0001", 2, gender="men", fabric="Polyester", fit="Slim", image_count="9"),
+        shirt("B0OURS0001", 90, gender="men", fabric="100% Cotton", fit="Oversized"),
+    )
+    p = plan(own_facts=TitleFacts(gender="men", fit="oversized", fabric="cotton"))
+    reader = Reader(searches=[MarketRead(found)])
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [i["asin"] for i in row.items] == ["B0OURS0001", "B0SLIM0001"]
+    assert row.items[1]["attributes"][-1] == {"name": "image_count", "value": "9"}
+    assert row.own is not None and row.own["attributes"] == []
+    as_out(row)
+
+
 async def test_a_family_of_the_marketplace_is_one_row_and_its_parent_is_not_stored() -> None:
     page = (
         item("B0BLACK001", 1, title="Men's Shirt Black", parent_asin="B0PARENT01"),
@@ -628,7 +649,10 @@ def test_a_stored_item_holds_only_the_keys_an_older_image_reads() -> None:
         "attributes", "cannot_measure",
     }  # fmt: skip
     price = PriceRead("B0ITEM0001", MarketAmount("499.00", INR))
-    stored = job._item(item("B0ITEM0001"), price)
+    facts = (("fabric", "100% Cotton"), ("image_count", "6"))
+    stored = job._item(item("B0ITEM0001", attributes=facts), price)
+    # what a found item says of itself (T20) is a name and a value, and nothing beside them
+    assert stored["attributes"] == [{"name": n, "value": v} for n, v in facts]
     own = job._item(item(ANCHOR), None, own=MarketAmount("450.00", INR), is_own=True)
     assert stored["price"] and own["price"]
     assert set(stored) <= known and set(own) <= known

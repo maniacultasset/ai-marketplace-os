@@ -23,7 +23,9 @@ def _item(
     brand: str | None = "RiverTee",
     rank: int | None = None,
     parent: str | None = None,
+    **says: str,
 ) -> CatalogItemRead:
+    """A found item; `says`: the facts its attributes give (T20)."""
     return CatalogItemRead(
         asin=asin,
         title=title,
@@ -31,6 +33,7 @@ def _item(
         product_type="SHIRT",
         sales_rank=rank,
         parent_asin=parent,
+        attributes=tuple(says.items()),
     )
 
 
@@ -408,3 +411,128 @@ def test_guard_with_no_parent_only_the_title_joins() -> None:
         _item("B0NAVY0001", "Men's Tee Navy (M)", rank=2),
         _item("B0NOBRAND1", "Men's Tee Black (M)", brand=None, rank=4),
     ) == [["B0SIZE0002", "B0SIZE0001"], ["B0NAVY0001"], ["B0NOBRAND1"]]
+
+
+# ---- what the item's own attributes say (T27) ----
+
+
+def test_the_attributes_decide_when_the_titles_name_no_fact() -> None:
+    """The proof of T27: fails with the titles alone, where the better rank wins."""
+    slim = _item("B0SLIM0001", "Everyday Shirt", rank=1, fabric="Polyester", fit="Slim")
+    ours = _item("B0OURS0001", "Weekend Shirt", rank=900, fabric="100% Cotton", fit="Oversized")
+    assert _order(OWN, slim, ours) == ["B0OURS0001", "B0SLIM0001"]
+
+
+@pytest.mark.parametrize(
+    ("own", "out", "kept"),
+    [
+        ("men", ("women", "female", "girls", "boys", "kids", "baby"), ("men", "male", "unisex")),
+        ("women", ("men", "male", "girls", "boys", "kids", "baby"), ("women", "female", "unisex")),
+        ("boys", ("women", "female", "girls", "men"), ("boys", "male", "kids", "baby", "unisex")),
+        ("girls", ("men", "male", "boys", "women"), ("girls", "female", "kids", "baby")),
+        ("baby", ("men", "women"), ("baby", "boys", "girls", "kids", "male", "female")),
+        ("unisex", (), ("men", "women", "kids", "unisex")),
+        (None, (), ("men", "women", "kids", "unisex")),
+    ],
+)
+def test_a_clear_other_gender_in_the_attributes_is_out(
+    own: str | None, out: tuple[str, ...], kept: tuple[str, ...]
+) -> None:
+    """With no gender word in any title."""
+    items = [
+        _item(f"B0{g.upper():0>8}", f"Shirt No {n}", gender=g) for n, g in enumerate((*out, *kept))
+    ]
+    found = _order(TitleFacts(gender=own), *items)
+    assert sorted(found) == sorted(f"B0{g.upper():0>8}" for g in kept)
+
+
+def test_the_same_gender_in_the_attributes_comes_first() -> None:
+    assert _order(
+        OWN,
+        _item("B0UNKNOWN1", "Cotton Shirt", rank=1),
+        _item("B0MALE0001", "Everyday Shirt", rank=2, gender="male"),
+        _item("B0MEN00001", "Weekend Shirt", rank=900, gender="men"),
+    ) == ["B0MEN00001", "B0UNKNOWN1", "B0MALE0001"]
+
+
+def test_the_attributes_never_bring_back_what_the_title_puts_out() -> None:
+    items = (
+        _item("B0WOMEN001", "Women's Shirt", gender="men"),
+        _item("B0CHILD001", "Kids Shirt", gender="men"),
+        _item("B0MEN00001", "Shirt", gender="men"),
+    )
+    assert _order(OWN, *items) == ["B0MEN00001"]
+
+
+def test_when_the_title_clearly_says_ours_the_attributes_alone_put_nobody_out() -> None:
+    """Two things said about who it is for: it stays, after the ones that are clear."""
+    mixed = _item("B0MIXED001", "Men's Shirt", rank=1, gender="women")
+    clear = _item("B0CLEAR001", "Men's Tee", rank=900)
+    assert _order(OWN, mixed, clear) == ["B0CLEAR001", "B0MIXED001"]
+    # `Unisex` fits a man too, but a child's item in the attributes is a child's
+    both = _item("B0UNISEX01", "Unisex Tee", gender="women")
+    child = _item("B0CHILD001", "Unisex Shirt", gender="kids")
+    assert _order(OWN, both, child) == ["B0UNISEX01"]
+    # `Girls` in a title is not clear: women's wear carries it too
+    grown = _item("B0GROWN001", "Girls Top", gender="women")
+    young = _item("B0YOUNG001", "Girls Top", gender="girls")
+    assert _order(TitleFacts(gender="girls"), grown, young) == ["B0YOUNG001"]
+    assert _order(TitleFacts(gender="women"), grown, young) == ["B0GROWN001"]
+
+
+@pytest.mark.parametrize(
+    ("title", "says", "shared"),
+    [
+        ("Shirt", {"fabric": "Cotton"}, True),
+        ("Shirt", {"fabric": "100% Cotton Jersey"}, True),
+        ("Cotton Shirt", {}, True),
+        ("Cotton Shirt", {"fabric": "100% COTTON"}, True),
+        # the attributes name a mix, or something we have no word for: the title alone is in doubt
+        ("Cotton Shirt", {"fabric": "60% Cotton, 40% Polyester"}, False),
+        ("Cotton Shirt", {"fabric": "Polyester"}, False),
+        ("Cotton Shirt", {"fabric": "Fleece"}, False),
+        ("Shirt", {"fabric": "60% Cotton"}, False),
+        ("Shirt", {"fabric": "Poly Cotton"}, False),
+        ("Shirt", {"fit": "Oversized Fit"}, True),
+        ("Oversized Shirt", {"fit": "Regular"}, False),
+        ("Oversized Shirt", {"fit": "Athletic"}, True),
+        ("Shirt", {"sleeve": "half_sleeve"}, True),
+        ("Shirt", {"sleeve": "Long Sleeve"}, False),
+        ("Shirt", {"pattern": "Floral Print"}, True),
+        ("Printed Shirt", {"pattern": "Floral"}, True),
+        ("Floral Print Shirt", {"pattern": "Printed"}, True),
+        ("Floral Print Shirt", {"pattern": "Solid"}, False),
+        ("Shirt", {"gsm": "220"}, True),
+        ("Shirt", {"gsm": "180"}, False),
+        ("Shirt", {"gsm": "heavy"}, False),
+        # what we do not compare says nothing
+        ("Shirt", {"neck": "Round Neck", "color": "Black", "image_count": "6"}, False),
+    ],
+)
+def test_what_counts_as_shared(title: str, says: dict[str, str], shared: bool) -> None:
+    own = TitleFacts(None, "oversized", "cotton", "short sleeve", "floral", 220)
+    silent = _item("B0SILENT01", "Shirt", rank=1)
+    item = _item("B0THEIRS01", title, rank=2, **says)
+    assert (_order(own, silent, item)[0] == "B0THEIRS01") is shared
+
+
+def test_a_missing_attribute_is_not_known_never_different() -> None:
+    silent = _item("B0SILENT01", "Everyday Shirt", rank=2, gender="men", fabric="Cotton")
+    other = _item("B0OTHER001", "Weekend Shirt", rank=3, gender="men", fabric="Cotton", fit="Slim")
+    assert _order(OWN, other, silent) == ["B0SILENT01", "B0OTHER001"]
+    # what the seller has not said is never held against a product
+    assert _order(TitleFacts(gender="men"), other, silent) == ["B0SILENT01", "B0OTHER001"]
+
+
+@pytest.mark.parametrize(
+    ("said", "want"),
+    [(220, 220), (220.0, 220), ("220", 220), (" 220 GSM ", 220), ("180-200", None), (0, None),
+     (True, None), ("heavy", None), (None, None), (float("nan"), None), (float("inf"), None), (-180, None)],
+)  # fmt: skip
+def test_the_own_fabric_weight(said: object, want: int | None) -> None:
+    assert own_facts(_facts(gsm=said)).gsm == want
+
+
+def test_a_guessed_fabric_weight_is_not_known() -> None:
+    guessed = ResolvedFact(key="gsm", value=220, source="ai", confirmed_at=None)
+    assert own_facts(_facts(gsm=guessed)).gsm is None

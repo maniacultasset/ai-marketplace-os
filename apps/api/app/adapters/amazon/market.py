@@ -16,8 +16,8 @@ seller id, offer id or SKU ever reaches a DTO.
   entry for `rank_node` (default: the item's own leaf node), a positive integer, else none;
   the family's parent ASIN is the first readable `parentAsins[]` value of this marketplace's
   `relationships[].relationships[]` entries of type `VARIATION` (never a package), else none.
-  Attributes are not read (the `attributes` shape is not in the recorded model extracts), so
-  `CATALOG_ITEM_INCLUDED` does not ask for them.
+  The facts of `attributes` and the image count are `catalog_facts` (`amazon/catalog_facts.py`);
+  only the search asks for them, so the own item has none.
 - `parse_keyword_results(body, marketplace_id=, rank_node=)`: each item of a searchCatalogItems
   reply through `parse_catalog_item`, unreadable items dropped, ASINs kept once in reply order.
 - `parse_competitive_pricing(body, asins=, currency=)` (getCompetitivePricing v0; MX-2): one
@@ -38,6 +38,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from app.adapters.amazon import constants as c
+from app.adapters.amazon.catalog_facts import catalog_facts
 from app.adapters.market import (
     ASIN_PATTERN,
     TEXT_MAX,
@@ -141,6 +142,7 @@ def parse_catalog_item(
         product_type=product_type,  # the pattern caps it at PRODUCT_TYPE_MAX (64)
         browse_node=node,
         sales_rank=rank,
+        attributes=catalog_facts(item, marketplace_id=marketplace_id),
         cannot_measure=tuple(reasons),
         parent_asin=_parent(item, marketplace_id),
     )

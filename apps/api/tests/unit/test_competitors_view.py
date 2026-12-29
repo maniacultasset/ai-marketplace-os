@@ -10,10 +10,12 @@
 - A set with no stored `own` (an item with no ASIN yet) is placed by the product's selling price,
   the anchor item's own product first; `price` then leaves the reasons. The stored row is never
   changed, and the item and products are read only in that case.
-- Every answer validates as `CompetitorsOut`."""
+- Every answer validates as `CompetitorsOut`.
+- The insights (V2 week 2 T22 to T32) are worked out at each read, the same for both answers."""
 
 from __future__ import annotations
 
+import copy
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -23,7 +25,12 @@ from typing import Any
 import pytest
 from app.api.v1.schemas.competitors import CompetitorsOut, ProductResearchOut
 from app.core.errors import NotFoundError
+from app.services.market_data.advice import KINDS
 from app.services.market_data.competitors import competitors_view, product_research_view
+from app.services.market_data.insights import NO_TEXT
+from mkos_schemas.enums import Marketplace
+from mkos_schemas.jobs import CategoryTemplate
+from tests.support.research_example import five, product_facts, told
 
 LISTING = uuid.uuid4()
 PRODUCT = uuid.uuid4()
@@ -115,6 +122,21 @@ class _Products:
         )
 
 
+def _no_product_facts() -> dict[str, Any]:
+    """The product cannot be resolved, so there are no insights (their tests are below)."""
+
+    async def resolve(product_id: uuid.UUID) -> Any:
+        return None
+
+    async def for_product(product_id: uuid.UUID) -> list[Any]:
+        return []
+
+    return {
+        "product_facts": SimpleNamespace(resolve=resolve),
+        "listings": SimpleNamespace(for_product=for_product),
+    }
+
+
 def _uow(
     row: Any,
     marketplace: str | None = "amazon",
@@ -125,7 +147,9 @@ def _uow(
     listing = (
         None
         if marketplace is None
-        else SimpleNamespace(id=LISTING, marketplace=marketplace, product_id=PRODUCT)
+        else SimpleNamespace(
+            id=LISTING, marketplace=marketplace, product_id=PRODUCT, category="tshirts"
+        )
     )
 
     async def get(listing_id: uuid.UUID) -> Any:
@@ -140,6 +164,7 @@ def _uow(
         job_runs=SimpleNamespace(newest_for_entity=newest),
         listing_items=_Entries(entries),
         products=_Products({PRODUCT: None} if prices is None else prices),
+        product_facts=_no_product_facts()["product_facts"],
     )
 
 
@@ -491,6 +516,7 @@ def _research(
         comparables=SimpleNamespace(latest_for_product=latest_for_product),
         job_runs=SimpleNamespace(newest_for_entity=newest),
         templates=SimpleNamespace(product_type=product_type),
+        **_no_product_facts(),
     )
 
 
@@ -556,3 +582,221 @@ async def test_a_refresh_that_ended_badly_leaves_the_earlier_research(status: st
     job = SimpleNamespace(id=uuid.uuid4(), status=status, result_json=None, finished_at=AT)
     out = await _research_view(_research(_draft(), job=job))
     assert out["last_refresh"]["status"] == status and out["comparables"] is not None
+
+
+# ---- the insights (T22, T24, T30, T31, T32) ----
+
+VERSION = uuid.uuid4()
+CLOTHES = CategoryTemplate(
+    marketplace=Marketplace.AMAZON,
+    category="tshirts",
+    required_attributes=["fabric_type", "color"],
+    optional_attributes=["fit", "sleeve_length", "pattern", "neckline"],
+)
+TEE_TEXT = {
+    "content": {
+        "title": "Kapda Lane oversized tee for men",
+        "bullets": ["Heavy 240 GSM knit"],
+        "description": "A plain black tee.",
+    },
+    "keywords": {"search_terms": ["cotton tee"], "hidden_terms": []},
+}
+
+
+def _with_product(
+    uow: Any,
+    text: dict[str, Any] | None = None,
+    *,
+    photos: tuple[tuple[str, str | None], ...] = (("main", None), ("secondary", None)),
+    archived: bool = False,
+    **says: Any,
+) -> Any:
+    """`uow` where the product of the client's example can be read, with `text` as the current
+    version of its Amazon listing (None: it has no listing)."""
+    facts = product_facts(**says)
+    listing = SimpleNamespace(
+        id=LISTING,
+        marketplace="amazon",
+        category="tshirts",
+        product_id=PRODUCT,
+        archived_at=AT if archived else None,
+    )
+    product = SimpleNamespace(
+        id=PRODUCT,
+        parent_product_id=None,
+        variation_theme=None,
+        category="tshirts",
+        attributes={},
+        selling_price=Decimal("699.00"),
+        provenance={"selling_price": {"source": "seller", "updated_at": SAVED}},
+        updated_at=AT,
+    )
+
+    async def value(result: Any) -> Any:
+        return result
+
+    details = [
+        SimpleNamespace(
+            image_id=uuid.uuid4(),
+            slot=slot,
+            role=role,
+            compliance_status="passed",
+            colourway_id=None,
+        )
+        for slot, role in photos
+    ]
+    version = None if text is None else SimpleNamespace(content_json=text)
+    uow.product_facts = SimpleNamespace(resolve=lambda _id: value(facts))
+    uow.products = SimpleNamespace(get_by_id=lambda _id: value(product))
+    uow.templates = SimpleNamespace(
+        product_type=lambda _m, _c: value("SHIRT"),
+        current=lambda _m, _c: value(SimpleNamespace(template=CLOTHES)),
+    )
+    uow.listings = SimpleNamespace(
+        get=lambda _id: value(listing),
+        for_product=lambda _id: value([] if text is None else [listing]),
+    )
+    uow.listing_versions = SimpleNamespace(current=lambda _listing: value(version))
+    uow.images = SimpleNamespace(details_for_product=lambda _id: value(details))
+    return uow
+
+
+def _five_row(**over: Any) -> Any:
+    row = _draft()
+    row.items = five()
+    for name, value in over.items():
+        setattr(row, name, value)
+    return row
+
+
+def _every_source(node: Any, where: str = "") -> list[tuple[str, Any]]:
+    """Each row with `products` in an answer, with its sources."""
+    found = []
+    if isinstance(node, dict):
+        if isinstance(node.get("products"), list):
+            found.append((where, node.get("sources") or [node.get("source")]))
+        for key, value in node.items():
+            found += _every_source(value, f"{where}.{key}")
+    elif isinstance(node, list):
+        for value in node:
+            found += _every_source(value, where)
+    return found
+
+
+async def test_the_clients_example_from_the_stored_research_to_the_brief() -> None:
+    row = _five_row()
+    before = copy.deepcopy(row.items)
+    out = await _research_view(_with_product(_research(row)))
+    found = ProductResearchOut.model_validate(out).model_dump(mode="json")["comparables"]
+    says = found["insights"]
+    assert [(f["name"], len(f["products"]), f["of"], f["state"]) for f in says["facts"]] == [
+        ("fit", 4, 5, "no_text"),
+        ("fabric", 4, 5, "no_text"),
+        ("sleeve", 4, 5, "not_told"),
+        ("pattern", 4, 5, "not_told"),
+    ]
+    assert (says["usual_images"]["count"], says["usual_images"]["of"]) == (6, 5)
+    assert says["text_note"] == NO_TEXT
+    assert [(g["name"], g["result"]) for g in says["gaps"]] == [
+        ("sleeve", "not_told"),
+        ("pattern", "not_told"),
+    ]
+    assert list(dict.fromkeys(line["kind"] for line in says["advice"])) == list(KINDS)
+    price = says["advice"][0]
+    assert "₹699 is in the range, above the median" in price["text"]
+    assert [s["source"] for s in price["sources"]] == ["amazon_price", "kuinn"]
+    brief = says["brief"]
+    assert brief["price_range"] == found["price_range"]
+    assert [brief["price_range"][k]["amount"] for k in ("min", "median", "max")] == [
+        "499.00",
+        "649.00",
+        "899.00",
+    ]
+    assert [f["name"] for f in brief["facts_first"]] == ["fit", "fabric", "sleeve", "pattern"]
+    assert [s["value"] for s in brief["special"]] == ["240 GSM", "Black"]
+    assert "Yours has 2." in brief["photo_advice"]["text"]
+    assert says["brief_refused"] is None
+    rows = _every_source(says)
+    assert len(rows) > 20
+    for where, sources in rows:
+        assert sources and all(s and s["source"] and s["at"] for s in sources), where
+    assert row.items == before  # nothing is written into a stored item
+
+
+async def test_a_listing_and_its_product_give_the_same_insights() -> None:
+    of_product = await _research_view(_with_product(_research(_five_row()), TEE_TEXT))
+    of_listing = await _view(_with_product(_uow(_five_row()), TEE_TEXT))
+    mine, theirs = (o["comparables"]["insights"] for o in (of_product, of_listing))
+    assert mine["text_note"] is None
+    assert [(f["name"], f["state"]) for f in mine["facts"]] == [
+        ("fit", "in_text"),
+        ("fabric", "not_in_text"),  # only a search term says cotton, and no buyer reads it
+        ("sleeve", "not_told"),
+        ("pattern", "not_told"),
+    ]
+    assert mine == theirs
+
+
+async def test_the_text_of_an_archived_listing_is_not_the_products() -> None:
+    uow = _with_product(_research(_five_row()), TEE_TEXT, archived=True)
+    found = (await _research_view(uow))["comparables"]["insights"]
+    assert found["text_note"] == NO_TEXT
+
+
+async def test_a_refused_brief_leaves_the_rest_of_the_answer() -> None:
+    uow = _with_product(_research(_five_row()), fabric_type="RiverTee cotton")
+    found = (await _research_view(uow))["comparables"]["insights"]
+    assert found["brief"] is None and found["advice"]
+    refused = found["brief_refused"]
+    assert (refused["field"], refused["name"], refused["why"]) == (
+        "facts_first",
+        "fabric",
+        "another_brand",
+    )
+
+
+async def test_no_price_is_used_when_the_pricing_role_is_missing() -> None:
+    uow = _with_product(_research(_five_row(pricing="role_missing")))
+    found = (await _research_view(uow))["comparables"]["insights"]
+    assert "price" not in {line["kind"] for line in found["advice"]}
+    assert found["brief"]["price_range"] is None and found["brief"]["price_source"] is None
+
+
+async def test_an_older_research_makes_up_no_number() -> None:
+    row = _five_row()
+    for stored in row.items:
+        stored["attributes"] = []
+    found = (await _research_view(_with_product(_research(row))))["comparables"]["insights"]
+    assert found["usual_images"] is None and found["brief"]["usual_images"] is None
+    assert found["brief"]["photo_advice"] is None
+    assert {f["name"] for f in found["facts"]} == {"fit", "fabric"}  # what the titles say
+
+
+@pytest.mark.parametrize("gone", [True, False])
+async def test_no_insights_without_items_or_without_the_product(gone: bool) -> None:
+    uow = _research(_five_row()) if gone else _with_product(_research(_five_row(items=[])))
+    assert (await _research_view(uow))["comparables"]["insights"] is None
+
+
+async def test_the_documented_example_is_a_real_answer() -> None:
+    from app.api.v1.examples import SUCCESS_EXAMPLES
+
+    shown = SUCCESS_EXAMPLES["competitors_product_get"]["comparables"]
+    read_at, told_at = "2026-12-18T09:30:00Z", "2026-12-18T09:00:00Z"
+    says: dict[str, Any] = {
+        key: told(value, updated_at=told_at)
+        for key, value in (
+            ("fit", "Oversized"),
+            ("fabric_type", "Cotton"),
+            ("gsm", 240),
+            ("color", "Black"),
+        )
+    }
+    row = _five_row(items=shown["items"], fetched_at=datetime.fromisoformat(read_at))
+    uow = _with_product(_research(row), **says)
+    product = await uow.products.get_by_id(PRODUCT)
+    product.provenance = {"selling_price": {"source": "seller", "updated_at": told_at}}
+    out = await _research_view(uow)
+    found = ProductResearchOut.model_validate(out).model_dump(mode="json")["comparables"]
+    assert found["insights"] == shown["insights"]
+    assert found["price_range"] == shown["price_range"]

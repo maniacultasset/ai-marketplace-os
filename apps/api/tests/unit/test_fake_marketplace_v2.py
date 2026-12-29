@@ -11,7 +11,14 @@ from typing import Any
 
 import httpx
 import pytest
-from tests.support.fake_marketplace import FakeConfig, build_fake, issue_token, reset_prefix
+from tests.support.fake_marketplace import (
+    FakeConfig,
+    build_fake,
+    catalog_attributes,
+    catalog_images,
+    issue_token,
+    reset_prefix,
+)
 
 SELLER = "A1FAKESELLER"
 ITEMS = f"/listings/2021-08-01/items/{SELLER}"
@@ -242,6 +249,24 @@ async def test_keyword_search_answers_scripted_items() -> None:
     assert body == {"numberOfResults": 1, "items": [item]}
     with_class = {**query, "classificationIds": "1968024031"}
     assert (await _get(app, CATALOG, with_class)).status_code == 200
+
+
+async def test_keyword_search_gives_attributes_and_images_only_when_asked() -> None:
+    app = build_fake()
+    item: dict[str, Any] = {
+        "asin": "B0KEYWORD1",
+        "attributes": catalog_attributes(fit_type="Slim"),
+        "images": catalog_images(2),
+    }
+    await _control(app, spapi_catalog_keywords={"kurta": [item]})
+    query = {"marketplaceIds": "A21TJRUUN4KGV", "keywords": "kurta", "includedData": "summaries"}
+    assert (await _get(app, CATALOG, query)).json()["items"] == [{"asin": "B0KEYWORD1"}]
+    query["includedData"] = "attributes,images"
+    assert (await _get(app, CATALOG, query)).json()["items"] == [item]
+    # as in Amazon's sample: each picture in two sizes, and the colour picture beside them
+    assert [i["variant"] for i in item["images"][0]["images"]] == [
+        *("MAIN", "MAIN", "PT01", "PT01", "SWCH", "SWCH")
+    ]
 
 
 async def test_keyword_search_400s() -> None:

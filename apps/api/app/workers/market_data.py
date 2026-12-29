@@ -45,7 +45,9 @@ never writes to a marketplace, never touches a listing row and makes no AI call.
      node was used, one more page without the node (at most 2 search calls). What the product's
      own facts leave out is not counted here, unless they leave fewer than `MIN_PRICED`. No target
      product type or no query: no search. A failed search is the job's retry, as the catalog read;
-   - `select_comparables` with the product's own facts (at most 10, the most similar first;
+   - `select_comparables` with the product's own facts (at most 10, the most similar first, by what
+     the found items' titles and attributes say: the search asks for the attributes and the images
+     in the same call, and each item's facts and image count are stored in its `attributes`;
      selection never uses a price, so it runs before pricing);
    - the competitive prices of the own ASIN and the comparables, in calls of at most `PRICE_BATCH`
      ASINs (one call for 11). The free places of the first call go to other sizes of the

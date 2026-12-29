@@ -26,6 +26,7 @@ from app.adapters.amazon.market import (
     parse_keyword_results,
 )
 from app.api.v1.schemas import competitors as schema
+from tests.support.fake_marketplace import catalog_attributes, catalog_images
 
 MARKET = "A21TJRUUN4KGV"
 OTHER_MARKET = "A1F83G8C2ARO7P"
@@ -248,10 +249,175 @@ def test_catalog_parser_is_total(body: Any) -> None:
     assert read is None or read.title is None
 
 
-def test_attributes_are_not_read() -> None:
-    item = catalog_item(attributes={"color": [{"value": "Red", "marketplace_id": MARKET}]})
-    read = parse_catalog_item(item, marketplace_id=MARKET)
-    assert read is not None and read.attributes == ()
+# ---- the facts and the image count (V2 week 2 T20) ----
+
+
+def _facts(images: Any = None, **attributes: Any) -> dict[str, str]:
+    over = {"attributes": catalog_attributes(**attributes)}
+    return _read(over if images is None else {**over, "images": images})
+
+
+def _read(over: dict[str, Any]) -> dict[str, str]:
+    read = parse_catalog_item(catalog_item(**over), marketplace_id=MARKET)
+    assert read is not None
+    assert len(read.attributes) == len(dict(read.attributes))  # each name once
+    assert set(dict(read.attributes)) <= set(m.FACT_NAMES)
+    return dict(read.attributes)
+
+
+def test_the_short_list_of_facts_and_the_image_count() -> None:
+    facts = _facts(
+        catalog_images(6),
+        target_gender="male",
+        department="Men",
+        age_range_description="Adult",
+        fit_type="Oversized",
+        fabric_type="100% Cotton",
+        sleeve_length_description="Half Sleeve",
+        pattern="Solid",
+        neck_style="Round Neck",
+        color="Black",
+        bullet_point=["Heavy 220 GSM fabric", "Wash cold"],
+        list_price=999,
+        manufacturer="RiverTee Mills",
+    )
+    assert facts == {
+        "gender": "men",
+        "fit": "Oversized",
+        "fabric": "100% Cotton",
+        "sleeve": "Half Sleeve",
+        "pattern": "Solid",
+        "gsm": "220",
+        "neck": "Round Neck",
+        "color": "Black",
+        "image_count": "6",
+    }
+
+
+def test_the_swatch_and_the_second_size_of_a_picture_are_not_counted() -> None:
+    images = catalog_images(6)
+    assert len(images[0]["images"]) == 14
+    assert _read({"images": images}) == {"image_count": "6"}
+    assert _read({"images": catalog_images(0)}) == {}  # only the swatch: not known, never 0
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        None,
+        "x",
+        [],
+        [{"marketplaceId": MARKET}],
+        [{"marketplaceId": MARKET, "images": []}],
+        [{"marketplaceId": MARKET, "images": [None, "x", {"variant": 7}, {"variant": " "}]}],
+        [{"marketplaceId": OTHER_MARKET, "images": [{"variant": "MAIN"}]}],
+    ],
+)
+def test_no_readable_picture_is_not_known_never_zero(images: Any) -> None:
+    assert _read({"images": images}) == {}
+
+
+def test_no_image_link_is_kept() -> None:
+    read = parse_catalog_item(catalog_item(images=catalog_images(3)), marketplace_id=MARKET)
+    assert read is not None and "http" not in json.dumps(dataclasses.asdict(read))
+
+
+@pytest.mark.parametrize(
+    ("said", "want"),
+    [
+        (("female", "Women", "Adult"), "women"),
+        (("female", "womens", None), "women"),
+        ((None, "Men's", None), "men"),
+        (("male", "Boys", "Kid"), "boys"),
+        (("female", "Girls", "Kid"), "girls"),
+        (("unisex", "unisex-adult", "Adult"), "unisex"),
+        (("unisex", None, "Kid"), "kids"),
+        (("unisex", "Baby", "Baby"), "baby"),
+        (("male", "baby-boys", "Infant"), "baby"),
+        # sellers write `Girls` on women's wear: the age decides, and with none it stays open
+        (("female", "Girls", "Adult"), "women"),
+        (("female", "Girls", None), "female"),
+        (("male", None, None), "male"),
+        # two things said: not known
+        (("male", "Women", "Adult"), None),
+        (("unisex", "Men", "Adult"), None),
+        (("female", "Women", "Kid"), "female"),
+        ((None, None, "Adult"), None),
+        (("all", "Everyone", "n/a"), None),
+    ],
+)
+def test_who_it_is_for(said: tuple[str | None, ...], want: str | None) -> None:
+    names = ("target_gender", "department", "age_range_description")
+    given = {n: v for n, v in zip(names, said, strict=True) if v is not None}
+    assert _facts(**given).get("gender") == want
+
+
+@pytest.mark.parametrize(
+    ("texts", "want"),
+    [
+        (["180 GSM cotton"], "180"),
+        (["Made of 240gsm terry"], "240"),
+        (["180 GSM", "Our 180 gsm fabric"], "180"),
+        (["180 GSM", "220 GSM"], None),
+        (["180-200 GSM"], None),
+        (["180 to 200 GSM"], None),
+        (["180 \N{EN DASH} 200 GSM"], None),
+        (["220 GSM +/- 10 GSM"], "220"),
+        (["220 +/- 10 GSM"], None),
+        (["1800 GSM", "2,180 GSM", "1.80 GSM", "5 GSM"], None),
+        (["GSM is high"], None),
+        (["Weight 180 g"], None),
+    ],
+)
+def test_the_fabric_weight_is_the_one_number_said_as_gsm(texts: list[str], want: Any) -> None:
+    assert _facts(bullet_point=texts).get("gsm") == want
+
+
+def test_only_a_short_plain_value_is_a_fact() -> None:
+    """A long value is another seller's sentence: it is left out, never cut and kept."""
+    assert _facts(fabric_type="Soft and airy cotton that you will love all summer") == {}
+    assert _facts(fabric_type="C" * 51) == {}
+    assert _facts(pattern="N/A", color="-", fit_type="  ", neck_style="") == {}
+    assert _facts(fit_type=7, color=True) == {}
+    # the material stands in when the fabric says nothing
+    assert _facts(fabric_type="N/A", material="Cotton")["fabric"] == "Cotton"
+    assert _facts(fabric_type="60% Cotton, 40% Linen", material="x")["fabric"].startswith("60%")
+
+
+def test_two_values_of_one_fact_are_both_kept() -> None:
+    assert _facts(material=["Cotton", "cotton", "Polyester"])["fabric"] == "Cotton, Polyester"
+
+
+def test_only_this_marketplace_and_english_are_read() -> None:
+    rows = [
+        {"value": "Slim", "marketplace_id": OTHER_MARKET},
+        {"value": "\u0928\u093f\u092f\u092e\u093f\u0924", "language_tag": "hi_IN"},
+        {"value": "Regular", "language_tag": "en_IN", "marketplace_id": MARKET},
+    ]
+    assert _read({"attributes": {"fit_type": rows}}) == {"fit": "Regular"}
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        None,
+        [],
+        "x",
+        {"fit_type": None, "color": "Red", "pattern": {"value": "Solid"}},
+        {"fit_type": [None, "Slim", {}, {"value": None}, {"value": ["Slim"]}, {"value": {}}]},
+    ],
+)
+def test_unreadable_attributes_give_no_fact(attributes: Any) -> None:
+    assert _read({"attributes": attributes}) == {}
+
+
+def test_long_texts_are_read_in_bounded_time() -> None:
+    import time
+
+    begun = time.monotonic()
+    noisy = ["1" * 200_000, "180 " * 50_000, "180" + " " * 200_000, "180 to " * 50_000] * 20
+    _facts(bullet_point=noisy, product_description="9" * 1_000_000)
+    assert time.monotonic() - begun < 2
 
 
 def test_keyword_results_keep_order_and_drop_repeats_and_junk() -> None:
@@ -416,7 +582,11 @@ def test_caps_and_reasons_equal_the_models() -> None:
 
 
 def test_every_parsed_value_fits_the_models() -> None:
-    item = parse_catalog_item(catalog_item(), marketplace_id=MARKET)
+    raw = catalog_item(
+        attributes=catalog_attributes(fit_type="Slim", color="\u202eRed\x07", pattern="S" * 300),
+        images=catalog_images(9),
+    )
+    item = parse_catalog_item(raw, marketplace_id=MARKET)
     (price,) = _pricing(price_entry()).values()
     assert item is not None and item.title is not None and price.price is not None
     model = schema.ComparableItem(
@@ -427,8 +597,11 @@ def test_every_parsed_value_fits_the_models() -> None:
         sales_rank=item.sales_rank,
         browse_node=item.browse_node,
         price=schema.MarketAmount(amount=price.price.amount, currency=price.price.currency),
+        attributes=[{"name": n, "value": v} for n, v in item.attributes],
         cannot_measure=[*item.cannot_measure, *price.cannot_measure],
     )
+    kept = {a.name: a.value for a in model.attributes}
+    assert kept == {"fit": "Slim", "color": "Red", "image_count": "9"}
     assert model.price is not None and model.price.amount == "499.50"
 
 

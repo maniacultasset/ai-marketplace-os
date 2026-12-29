@@ -1,9 +1,14 @@
-"""Which found products are most like the seller's own (V2 week 2 T12), from what the seller's
-facts and the other products' titles say. No marketplace call, no AI, no database.
+"""Which found products are most like the seller's own (V2 week 2 T12, T27), from what the seller's
+facts and the other products' titles and attributes say. No marketplace call, no AI, no database.
 
 - `own_facts(facts)`: the seller's product as `TitleFacts`, in the very words a title is read in, so
   the two compare. A value only the AI read is not known until the seller confirms it, and a part of
   a fabric (`60% Cotton`) is not that fabric.
+- `item_facts(item)`: a found product as `TitleFacts`, from its title and its own attributes (T20).
+  When only one of the two says a fact, that is the fact. When they say two different things it is
+  not known, except that a named print goes before `printed`. An attribute we cannot read (`Boxy`)
+  says nothing, but a fabric we cannot name (a mix) takes the title's fabric away. The gender is
+  the title's: `closest` weighs the attributes' gender itself.
 - `closest(items, own)`: the items most like the product first.
   1. An item for a clear other gender is out. An unknown gender, on either side, never puts an item
      out, and neither does `unisex`; `baby` is no clear other of `boys` or `girls` (`Baby Boys`).
@@ -12,9 +17,15 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
      men's wear is out. A title with a child word (`kids`, `infant`, `toddler`, `baby boy`) is out
      for a women's or men's product, also when it names no gender: its price is a child's. `baby`
      alone is no such word (`Baby Pink Top`).
+     The gender in the attributes puts an item out too (`WEARERS`), so a women's shirt whose title
+     says no gender is out for a men's product. There `boys` and `girls` are children, because the
+     age was read with them. Only when the title clearly says that it is for a man or a woman, as
+     the product is, or unisex (and the attributes do not say a child), does the item stay, as one
+     whose gender is not known.
   2. The same gender comes first, then every other one that stays.
-  3. Then the most shared facts of fit, fabric, sleeve and pattern. A fact one side does not say is
-     not known: it is not shared, and never counted as different.
+  3. Then the most shared facts of fit, fabric, sleeve, pattern and fabric weight (the same GSM
+     number). A fact one side does not say is not known: it is not shared, and never counted as
+     different.
   4. Then the sales rank (none last), then the ASIN.
   The items of one product are joined: the first of them in this order stands for it, and the
   others follow it in the same tuple. Each ASIN is there once. Which items are one product:
@@ -33,6 +44,7 @@ facts and the other products' titles say. No marketplace call, no AI, no databas
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from operator import itemgetter
@@ -44,16 +56,45 @@ from mkos_schemas.health import keyword_key
 from app.adapters.market import CatalogItemRead
 from app.core.resolved_facts import ProductFacts, is_unconfirmed_ai
 from app.services.market_data.fact_words import plain_words, said_attribute
-from app.services.market_data.title_facts import FABRICS, GENDER_WORDS, TitleFacts, title_facts
+from app.services.market_data.title_facts import (
+    FABRICS,
+    GENDER_WORDS,
+    NAMED_PRINTS,
+    PRINTED,
+    TitleFacts,
+    title_facts,
+)
 from app.services.photo_facts import canonical, fold
 
-__all__ = ["brand_key", "closest", "family_key", "own_facts", "rank_order"]
+__all__ = [
+    "brand_key",
+    "closest",
+    "family_key",
+    "gsm_number",
+    "item_facts",
+    "own_facts",
+    "plain_fabric",
+    "rank_order",
+]
 
 UNISEX: Final = "unisex"
 CHILDREN: Final = frozenset({"boys", "girls", "baby"})
 YOUNG_WORD: Final[Mapping[str, str]] = MappingProxyType({"women": "girls", "men": "boys"})
 NO_BRAND: Final = "generic"  # what the marketplace writes for a product without a brand
-SHARED: Final = ("fit", "fabric", "sleeve", "pattern")
+SHARED: Final = ("fit", "fabric", "sleeve", "pattern", "gsm")
+# who an item can be for, by the gender its attributes say (`adapters.market.FACT_NAMES`)
+WEARERS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "men": frozenset({"men"}),
+        "women": frozenset({"women"}),
+        "boys": frozenset({"boys", "baby"}),
+        "girls": frozenset({"girls", "baby"}),
+        "baby": CHILDREN,
+        "kids": CHILDREN,
+        "male": frozenset({"men", "boys", "baby"}),  # no age said
+        "female": frozenset({"women", "girls", "baby"}),
+    }
+)
 # the fabrics whose name already says that they are a mix
 MIXES: Final = frozenset({"cotton blend", "cotton lycra"})
 # beside a fabric these say nothing about which one it is
@@ -86,7 +127,7 @@ _EDGES: Final = " ,;:|/"
 # ---- the seller's own facts ----
 
 
-def _fabric(value: object) -> str | None:
+def plain_fabric(value: object) -> str | None:
     said = plain_words(value)  # its shares are cut, and a very long value is left out
     if said is None or not isinstance(value, str):
         return None
@@ -95,6 +136,19 @@ def _fabric(value: object) -> str | None:
     if fabric not in FABRICS or (partly and fabric not in MIXES):
         return None
     return fabric
+
+
+def gsm_number(value: object) -> int | None:
+    """A fabric weight as a whole number (`220`, `"220 GSM"`), or None: a range is not one."""
+    if isinstance(value, str):
+        said = re.fullmatch(r"(\d{1,4})(?:\.0+)?(?: ?gsm)?", " ".join(value.casefold().split()))
+        value = int(said[1]) if said else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    weight = round(value)
+    return weight if weight > 0 else None
 
 
 def own_facts(facts: ProductFacts | None) -> TitleFacts:
@@ -106,9 +160,49 @@ def own_facts(facts: ProductFacts | None) -> TitleFacts:
     return TitleFacts(
         gender=gender if gender in GENDER_WORDS.values() else GENDER_WORDS.get(gender or ""),
         fit=canonical("fit", said_attribute(facts, "fit")),
-        fabric=_fabric(said_attribute(facts, "fabric_type")),
+        fabric=plain_fabric(said_attribute(facts, "fabric_type")),
         sleeve=canonical("sleeve_length", said_attribute(facts, "sleeve_length")),
         pattern=canonical("pattern", said_attribute(facts, "pattern")),
+        gsm=gsm_number(said_attribute(facts, "gsm")),
+    )
+
+
+# ---- what a found item says ----
+
+
+def _agreed(titled: str | None, stated: str | None) -> str | None:
+    """The fact when one says it or both say the same; two different ones are not known."""
+    if titled is None or stated is None or titled == stated:
+        return titled or stated
+    if PRINTED in (titled, stated):
+        named = stated if titled == PRINTED else titled
+        return named if named in NAMED_PRINTS else None
+    return None
+
+
+def item_facts(item: CatalogItemRead) -> TitleFacts:
+    """What a found product is, from its title and its attributes (module docstring)."""
+    titled = title_facts(item.title, item.brand)
+    says = dict(item.attributes)
+
+    def words(fact: str) -> TitleFacts:
+        return title_facts(says.get(fact))
+
+    cloth = says.get("fabric")
+    whole = cloth is not None and "%" not in "".join(cloth.split()).replace("100%", "")
+    fabric = plain_fabric(cloth) or (words("fabric").fabric if whole else None)
+    return TitleFacts(
+        gender=titled.gender,
+        fit=_agreed(titled.fit, canonical("fit", says.get("fit")) or words("fit").fit),
+        fabric=(None if cloth is not None and fabric is None else _agreed(titled.fabric, fabric)),
+        sleeve=_agreed(
+            titled.sleeve,
+            canonical("sleeve_length", says.get("sleeve")) or words("sleeve").sleeve,
+        ),
+        pattern=_agreed(
+            titled.pattern, canonical("pattern", says.get("pattern")) or words("pattern").pattern
+        ),
+        gsm=gsm_number(says.get("gsm")),
     )
 
 
@@ -164,6 +258,20 @@ def _other_gender(own: str | None, theirs: str | None, title: str | None) -> boo
     return "baby" not in (own, theirs) or not {own, theirs} <= CHILDREN
 
 
+def _not_for(own: str | None, stated: str | None) -> bool:
+    """True when the attributes say it is for somebody else. Unknown and unisex fit everybody."""
+    wearers = WEARERS.get(stated or "")
+    return own is not None and own != UNISEX and wearers is not None and own not in wearers
+
+
+def _title_disagrees(own: str | None, titled: str | None, stated: str | None) -> bool:
+    """True when the title clearly says that an item the attributes put out is for `own`, a man
+    or a woman: by its gender, or `unisex` where the attributes do not say a child."""
+    if own not in YOUNG_WORD:
+        return False
+    return titled == own or (titled == UNISEX and not WEARERS[stated or ""] <= CHILDREN)
+
+
 def _shared(own: TitleFacts, theirs: TitleFacts) -> int:
     return sum(
         getattr(own, fact) is not None and getattr(own, fact) == getattr(theirs, fact)
@@ -207,10 +315,14 @@ def closest(items: Iterable[CatalogItemRead], own: TitleFacts) -> list[tuple[Cat
     that stands for it (module docstring)."""
     ranked = []
     for item in items:
-        theirs = title_facts(item.title, item.brand)
+        theirs = item_facts(item)
         if _other_gender(own.gender, theirs.gender, item.title):
             continue
-        same = own.gender is not None and own.gender == theirs.gender
+        stated = dict(item.attributes).get("gender")
+        other = _not_for(own.gender, stated)
+        if other and not _title_disagrees(own.gender, theirs.gender, stated):
+            continue
+        same = own.gender is not None and not other and own.gender in (theirs.gender, stated)
         ranked.append(((not same, -_shared(own, theirs), *rank_order(item)), item))
     ranked.sort(key=itemgetter(0))
     once: dict[str, CatalogItemRead] = {}

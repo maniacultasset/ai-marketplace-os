@@ -7,10 +7,12 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
 from psycopg.types.json import Jsonb
+from tests.support.research_example import five
 
 from . import factories as f
 from .competitors_support import (
@@ -195,3 +197,63 @@ async def test_wrong_tenant(
     missing = await api.get(url(uuid.uuid4()), headers=other)
     assert foreign.status_code == missing.status_code == 404
     assert foreign.json()["error"]["message"] == missing.json()["error"]["message"]
+
+
+# ---- the insights (V2 week 2 T22, T24, T30, T31, T32), worked out at the read ----
+
+
+def told(**values: object) -> Jsonb:
+    return Jsonb({key: f.fact(value=value) for key, value in values.items()})
+
+
+async def test_the_insights_follow_the_product_and_its_text_as_they_are_now(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    conn, tenant = gen_world.conn, gen_world.tenant("acme")
+    known = told(fit="Oversized", fabric_type="Cotton", gsm=240, color="Black")
+    product = research_product(gen_world, gender="men", attributes=known)
+    f.image(conn, tenant, product, slot="main")
+    f.image(conn, tenant, product, slot="packaging_label")
+    stored(gen_world, product, items=Jsonb(five()))
+
+    async def insights() -> dict[str, Any]:
+        response = await api.get(url(product), headers=read_headers(gen_world))
+        assert response.status_code == 200, response.text
+        found: dict[str, Any] = response.json()["comparables"]["insights"]
+        return found
+
+    first = await insights()
+    assert first["text_note"] and "not_in_text" not in {g["result"] for g in first["gaps"]}
+    states = {row["name"]: row["state"] for row in first["facts"]}
+    assert (states["fit"], states["fabric"]) == ("no_text", "no_text")
+    assert "Yours has 1." in first["brief"]["photo_advice"]["text"]
+    assert first["advice"][0]["kind"] == "price"
+    assert first["brief"]["special"][0]["value"] == "240 GSM"
+    saved = f.fact()["updated_at"]
+    assert first["brief"]["special"][0]["source"] == {"source": "kuinn", "at": saved}
+
+    listing = amazon_listing(gen_world, product_id=product, category="tshirts")
+    text = {"title": "Oversized tee for men", "bullets": ["Soft"], "description": "Plain tee."}
+    version = f.version(conn, tenant, listing, content_json={"content": text})
+    conn.execute("UPDATE listings SET current_version_id = %s WHERE id = %s", (version, listing))
+    second = await insights()
+    assert second["text_note"] is None
+    states = {row["name"]: row["state"] for row in second["facts"]}
+    assert (states["fit"], states["fabric"]) == ("in_text", "not_in_text")
+
+
+async def test_a_style_counts_the_photos_of_its_poorest_colour_and_reads_its_sizes(
+    api: httpx.AsyncClient, gen_world: GenWorld, competitors_on: None
+) -> None:
+    conn, tenant = gen_world.conn, gen_world.tenant("acme")
+    style, sizes = research_family(gen_world, "FAMILY-2")
+    for size in sizes:
+        conn.execute("UPDATE products SET attributes = %s WHERE id = %s", (told(gsm=240), size))
+    f.image(conn, tenant, style, slot="main")
+    stored(gen_world, style, items=Jsonb(five()))
+    response = await api.get(url(style), headers=read_headers(gen_world))
+    assert response.status_code == 200, response.text
+    found = response.json()["comparables"]["insights"]
+    assert "240 GSM" in {s["value"] for s in found["brief"]["special"]}
+    # one main photo of the style, and its one colour has none of its own
+    assert "Yours has 1." in found["brief"]["photo_advice"]["text"]
