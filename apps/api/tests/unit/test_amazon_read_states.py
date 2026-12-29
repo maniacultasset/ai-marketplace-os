@@ -221,6 +221,45 @@ async def test_amazon_read_error_with_an_exemption_is_advice(
     assert got.errors and got.snapshot.issues[0]["severity"] == "ERROR"  # kept as Amazon said it
 
 
+NO_ACTION: dict[str, dict[str, Any]] = {
+    "empty list": {"actions": []},
+    "no list": {},
+    "null": {"actions": None},
+    "a word": {"actions": "LISTING_SUPPRESSED"},
+    "an action with no name": {"actions": [{}]},
+    "a blank name": {"actions": [{"action": " "}]},
+}
+
+
+@pytest.mark.parametrize("status", ["EXEMPT", UNTIL])
+@pytest.mark.parametrize("names", [[], ["item_name"]], ids=["the item", "a field"])
+@pytest.mark.parametrize("listed", NO_ACTION.values(), ids=NO_ACTION)
+async def test_amazon_read_exemption_from_no_action_leaves_the_error(
+    listed: dict[str, Any], names: list[str], status: str
+) -> None:
+    """An exemption is from "the listed enforcement actions" (getListingsItem reference,
+    `IssueExemption`). GUESS: Amazon does not say that the list can be empty."""
+    from app.services.monitoring.compare import error_keys
+
+    issue = {
+        **_exempt(names, None),
+        "enforcements": {**listed, "exemption": {"status": status}},
+    }
+    got = await _read([issue], with_snapshot=True)
+    want = ["content.title"] if names else ["listing"]
+    assert got.status == ("partially_published" if names else "failed")
+    assert [f.field for f in got.fields if f.status == "failed"] == want
+    assert got.snapshot is not None and got.snapshot.normalised_errors is not None
+    assert error_keys(got.snapshot.normalised_errors)
+
+
+async def test_amazon_read_exemption_from_an_action_with_a_new_name_is_advice() -> None:
+    issue = _exempt(["item_name"], {"status": "EXEMPT"})
+    issue["enforcements"]["actions"] = [{"action": "A_NEW_ACTION"}]
+    got = await _read([issue])
+    assert got.status == "published"
+
+
 async def test_amazon_read_error_beside_an_exempt_one_is_still_an_error() -> None:
     got = await _read([_exempt([], {"status": "EXEMPT"}), _exempt(["item_name"], None)])
     assert got.status == "partially_published"

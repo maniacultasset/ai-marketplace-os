@@ -856,7 +856,11 @@ class AmazonAdapter(MarketplaceAdapter):
                 RawIssue(
                     code=issue.get("code"),
                     message=issue.get("message") or "",
-                    severity=judged_severity(issue.get("severity"), issue.get("exemption")),
+                    severity=judged_severity(
+                        issue.get("severity"),
+                        issue.get("enforcement_actions") or (),
+                        issue.get("exemption"),
+                    ),
                     categories=tuple(issue.get("categories") or ()),
                     field=paths[0] if paths else None,
                 )
