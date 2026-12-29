@@ -511,6 +511,10 @@ async def test_a_check_that_ends_during_the_wait_is_heard(
         answers[pw.images["main"]] = BLUE_FRONT
     job_id = await _ask(pw)
     writing = asyncio.create_task(_run(job_id))
+    for _ in range(100):  # the start of the job, however busy the machine is
+        if pw.job(job_id)["status"] == "running":
+            break
+        await asyncio.sleep(0.05)
     await asyncio.sleep(0.3)
     assert not writing.done() and pw.job(job_id)["status"] == "running"
     assert pw.job(job_id)["cost_reserved_usd"] in (None, 0)  # nothing is held while it waits

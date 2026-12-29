@@ -45,6 +45,10 @@ ALLOWED = {
     # 0050 (V2 Week 3) restates it again with the comparables delete; its down file restores 0047's.
     "apps/api/alembic/sql/0050/03_account_purge.up.sql: INSERT INTO public.audit_log",
     "apps/api/alembic/sql/0050/03_account_purge.down.sql: INSERT INTO public.audit_log",
+    # 0054 (V2 Week 2) restates it again, finding a refresh job by its account too; its down file
+    # restores 0050's.
+    "apps/api/alembic/sql/0054/02_account_purge.up.sql: INSERT INTO public.audit_log",
+    "apps/api/alembic/sql/0054/02_account_purge.down.sql: INSERT INTO public.audit_log",
 }
 DEFINES_AUDIT = re.compile(r"CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+(public\.)?audit\s*\(", re.I)
 

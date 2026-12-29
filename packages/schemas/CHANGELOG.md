@@ -20,8 +20,9 @@ as `"@mkos/schemas": "npm:@maniacultasset/schemas@<version>"`) share one version
 
 ## 3.1.0 (unreleased)
 
-Opened after `schemas-v3.0.0`. Additive only: optional fields and new operations. No new member of a closed vocabulary,
-error code or migration. Later week 2 work adds its fields under this heading.
+Opened after `schemas-v3.0.0`. Additive only: optional fields and new operations. No new member of a closed vocabulary
+or error code. One migration goes with it, `0054_v2_product_research` (T10 below). Later week 2 work adds its fields
+under this heading.
 
 - **Compatibility.** The models of the AI seam do not change, only the default of their `schema_version`. An engine built
   on 3.0.0 runs on it: it neither reads nor checks the version.
@@ -124,6 +125,18 @@ error code or migration. Later week 2 work adds its fields under this heading.
     shows, for every field it names, what was sent or the value from before the change, or the seller kept the field. A
     photo is answered by a new send of that photo. Any other named field keeps the alert open. Before, any later read
     closed it.
+
+- Similar products: the source of each fact, and a range without an own price (T10, for T14 and T15).
+  - **Public API.** `ComparableItem` gains `facts_source` (of the title, brand, product type, sales rank, browse node and
+    attributes) and `price_source`, `PricePositionOut` gains `own_price` and `own_source`, and `ComparableSetOut` gains
+    `price_range` (`min`, `median`, `max`). All optional, `null` by default.
+  - **Public API.** A source is the new `FactSourceOut`: `source` and `at`. `source` is a documented text, not a closed
+    list: `amazon_catalog`, `amazon_price`, `amazon_listing` (the seller's own live offer on Amazon) or `kuinn` (the value
+    saved on the product in Kuinn). Show an unknown one with a neutral text. `kuinn` does not mean that a person typed it.
+  - **Behaviour.** This step only adds the fields: `GET /competitors/listings/{listing_id}` answers them with `null` until
+    the steps that fill them (T14, T15). `null` means not known, never a guess.
+  - **Behaviour.** A stored research can belong to a product with no listing (`0054_v2_product_research`). No operation
+    reads or starts one yet.
 
 ## 3.0.0 (2026-12-27)
 

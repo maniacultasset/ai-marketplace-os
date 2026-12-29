@@ -1,4 +1,4 @@
-"""0051 (V2 Week 4, v2-6 PROFIT-06a..c) without a database: one head, chained on 0050; the tenant
+"""0051 (V2 Week 4, v2-6 PROFIT-06a..c) without a database: chained on 0052 (0054 sits on top); the tenant
 purge order is 0050's plus exactly `fee_tables` last, the audit allow-list is 0046's plus exactly
 the `fee_table` entry, and both down files restore the previous bodies byte for byte; the account
 purge is untouched; every step has its down file; the table step has no FK and no seeded row, and
@@ -56,11 +56,13 @@ def _code(text: str) -> str:
     return "\n".join(line.split("--", 1)[0] for line in text.splitlines())
 
 
-def test_single_head_chained_on_0052() -> None:
+def test_chained_on_0052() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # the V2 Week 2 0054_v2_product_research sits on top (`test_0054_sql_parity.py`)
+    assert len(script.get_heads()) == 1
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     module = _module()
     assert module.revision == REVISION
     assert module.down_revision == "0052_v2_fix_not_applied"  # re-parented: 0052 shipped first

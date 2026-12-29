@@ -72,7 +72,11 @@ async def test_success(
         "median": {"amount": "399.00", "currency": "INR"},
         "max": {"amount": "499.00", "currency": "INR"},
         "own": "within",
+        "own_price": None,  # 3.1.0: null until a step fills it, never a guess
+        "own_source": None,
     }
+    assert found["price_range"] is None
+    assert all(i["facts_source"] is None and i["price_source"] is None for i in found["items"])
     assert "reviews" in found["cannot_measure"] and "ratings" in found["cannot_measure"]
     # no seller id, offer id or SKU ever leaves the reader
     text = response.text
@@ -111,6 +115,8 @@ async def test_the_products_price_is_placed_while_the_item_has_no_asin(
         "median": {"amount": "649.00", "currency": "INR"},
         "max": {"amount": "899.00", "currency": "INR"},
         "own": "within",
+        "own_price": None,  # 3.1.0: null until a step fills it, never a guess
+        "own_source": None,
     }
     assert found["cannot_measure"] == ["reviews", "ratings"]
     assert found["own"] is None and found["anchor_asin"] is None

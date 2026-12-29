@@ -16,7 +16,7 @@ from tests.support import v2_purge as v
 def test_the_v2_chain_runs_from_0042_to_the_head() -> None:
     chain = v.v2_revisions()
     assert chain[0] == "0042_v2_listing_health"
-    assert "0051_v2_fee_tables" in chain
+    assert "0051_v2_fee_tables" in chain and chain[-1] == "0054_v2_product_research"
     for revision in chain:
         if not v.up_files(revision):
             # 0045, 0049 and 0052 run their DDL from the version file: no table
@@ -31,6 +31,7 @@ def test_the_parse_sees_the_tables_and_fks_it_must() -> None:
     assert tables["marketplace_capabilities"] is False and tables["comparables"] is True
     targets = {(fk.table, fk.target) for fk in v.v2_foreign_keys()}
     assert ("comparables", "listings") in targets
+    assert ("comparables", "products") in targets  # 0054, an FK added by ALTER TABLE
     assert ("listing_snapshots", "marketplace_accounts") in targets
     assert ("batch_items", "listings") in targets
 

@@ -1,4 +1,4 @@
-"""The v2-6 market-data repositories (migrations 0047 and 0050; v2-6 CODE-PLAN T18; design
+"""The v2-6 market-data repositories (migrations 0047, 0050 and 0054; v2-6 CODE-PLAN T18; design
 V2-W2-0047 2.3), thin on purpose: only the calls the keywords and competitor steps need.
 
 - `ListingKeywordSetRepository`: `add` (one set per scan; the scan store hook is its writer),
@@ -6,10 +6,11 @@ V2-W2-0047 2.3), thin on purpose: only the calls the keywords and competitor ste
   holds no UPDATE or DELETE, and the 0042/07 guard refuses both): `update_one` is refused and
   nothing here issues an UPDATE or DELETE.
 
-- `ComparableRepository` (W3CA-13): `add` (one stored refresh, then the listing's older sets past
-  `KEEP_COMPARABLE_SETS` (10) deleted in the same transaction), `get`, `latest` (the newest set of
-  a listing by `fetched_at`), `for_job` (the set one refresh job stored, W3CA-26), `prune` (keep
-  the newest `keep`, never the newest one). app_rw holds INSERT and DELETE, never UPDATE
+- `ComparableRepository` (W3CA-13; T10): a set has one owner, a listing or a product. `add` (one
+  stored refresh, then that owner's older sets past `KEEP_COMPARABLE_SETS` (10) deleted in the
+  same transaction), `get`, `latest` (the newest set of a listing by `fetched_at`) and
+  `latest_for_product`, `for_job` (the set one refresh job stored, W3CA-26), `prune` (a listing's
+  sets: keep the newest `keep`, at least 1) and `prune_product`. app_rw holds INSERT and DELETE, never UPDATE
   (0050/01): `update_one` is refused.
 
 - `FeeTableRepository` (PROFIT-07, 0051): `get`, `for_pair` (one marketplace and category),
@@ -30,7 +31,7 @@ from typing import Any, Final, NoReturn
 from uuid import UUID
 
 from mkos_schemas.enums import Marketplace
-from sqlalchemy import delete, func, update
+from sqlalchemy import ColumnElement, delete, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.guard import TENANT_INFO_KEY, CrossTenantQueryError
@@ -44,7 +45,7 @@ __all__ = [
     "ListingKeywordSetRepository",
 ]
 
-KEEP_COMPARABLE_SETS: Final = 10  # v2-6 PLAN D9: the last 10 sets per listing
+KEEP_COMPARABLE_SETS: Final = 10  # v2-6 PLAN D9: the last 10 sets per listing or product
 
 
 def _uuid(name: str, value: object) -> UUID:
@@ -90,12 +91,18 @@ class ComparableRepository(TenantScopedRepository[Comparable]):
     model = Comparable
 
     async def add(self, obj: Comparable) -> Comparable:
-        """Insert one stored refresh, then prune the listing to the newest
-        `KEEP_COMPARABLE_SETS`, both in the caller's transaction."""
+        """Insert one stored refresh of a listing or of a product (exactly one of them, as
+        `ck_comparables_owner`), then prune that owner to the newest `KEEP_COMPARABLE_SETS`, both
+        in the caller's transaction."""
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
             raise CrossTenantQueryError("comparable set write for another tenant's unit of work")
+        if (obj.listing_id is None) == (obj.product_id is None):
+            raise ValueError("a comparable set has one owner: a listing or a product")
         added = await super().add(obj)
-        await self.prune(added.listing_id)
+        if added.listing_id is not None:
+            await self.prune(added.listing_id)
+        elif added.product_id is not None:
+            await self.prune_product(added.product_id)
         return added
 
     async def get(self, set_id: UUID) -> Comparable | None:
@@ -103,9 +110,17 @@ class ComparableRepository(TenantScopedRepository[Comparable]):
 
     async def latest(self, listing_id: UUID) -> Comparable | None:
         """The newest set of one listing (`ix_comparables_listing`), or None."""
+        return await self._newest(Comparable.listing_id == _uuid("listing_id", listing_id))
+
+    async def latest_for_product(self, product_id: UUID) -> Comparable | None:
+        """The newest set stored for the product itself (`ix_comparables_product`), or None. The
+        sets of its listings are not among them."""
+        return await self._newest(Comparable.product_id == _uuid("product_id", product_id))
+
+    async def _newest(self, owner: ColumnElement[bool]) -> Comparable | None:
         stmt = (
             self._select()
-            .where(Comparable.listing_id == _uuid("listing_id", listing_id))
+            .where(owner)
             .order_by(Comparable.fetched_at.desc(), Comparable.id.desc())
             .limit(1)
         )
@@ -120,19 +135,25 @@ class ComparableRepository(TenantScopedRepository[Comparable]):
     async def prune(self, listing_id: UUID, *, keep: int = KEEP_COMPARABLE_SETS) -> int:
         """Delete the listing's sets older than its newest `keep` (at least 1, so the newest set
         always stays); returns how many went."""
-        listing = _uuid("listing_id", listing_id)
+        return await self._prune(Comparable.listing_id == _uuid("listing_id", listing_id), keep)
+
+    async def prune_product(self, product_id: UUID, *, keep: int = KEEP_COMPARABLE_SETS) -> int:
+        """As `prune`, for the sets stored for the product itself."""
+        return await self._prune(Comparable.product_id == _uuid("product_id", product_id), keep)
+
+    async def _prune(self, owner: ColumnElement[bool], keep: int) -> int:
         if isinstance(keep, bool) or not isinstance(keep, int) or keep < 1:
             raise ValueError("keep must be an int of at least 1")
         newest = (
             self._select()
             .with_only_columns(Comparable.id)
-            .where(Comparable.listing_id == listing)
+            .where(owner)
             .order_by(Comparable.fetched_at.desc(), Comparable.id.desc())
             .limit(keep)
         )
         stmt = delete(Comparable).where(
             self._tenant_criterion(include_platform=False),
-            Comparable.listing_id == listing,
+            owner,
             Comparable.id.not_in(newest),
         )
         result = await self.db.execute(self._scoped_write(stmt))

@@ -19,12 +19,13 @@ from sqlalchemy.dialects import postgresql
 
 ALEMBIC_SQL = Path(account_purge.__file__).resolve().parents[2] / "alembic/sql"
 # purge_marketplace_account: 0042 restates 0011b's body with the V2 deletes, 0046 restates 0042's
-# with the fix-event delete, 0047 restates 0046's with the keyword-set delete, and 0050 (the head)
-# restates 0047's with the comparables delete (test_0050_sql_parity.py pins that step).
+# with the fix-event delete, 0047 restates 0046's with the keyword-set delete, 0050 restates 0047's
+# with the comparables delete (test_0050_sql_parity.py pins that step), and 0054 (the head) restates
+# 0050's, finding a refresh job by its account too (test_0054_sql_parity.py).
 SQL = ALEMBIC_SQL / "0042/11_account_purge.up.sql"
 SQL_0046 = ALEMBIC_SQL / "0046/09_account_purge.up.sql"
 SQL_0047 = ALEMBIC_SQL / "0047/03_account_purge.up.sql"
-HEAD_SQL = ALEMBIC_SQL / "0050/03_account_purge.up.sql"
+HEAD_SQL = ALEMBIC_SQL / "0054/02_account_purge.up.sql"
 SQL_0011B = ALEMBIC_SQL / "0011b/01_account_purge.up.sql"
 
 

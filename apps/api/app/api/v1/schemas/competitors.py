@@ -1,4 +1,4 @@
-"""The v2-6 competitor API models (W3CA-07; frozen for Week 3).
+"""The v2-6 competitor API models (W3CA-07; frozen for Week 3; optional fields added in 3.1.0).
 
 - `MarketAmount {amount, currency}`: a price exactly as the marketplace gave it. `amount` is
   decimal text (no sign, no exponent, at most 6 decimals) and `currency` an ISO 4217 code. Until
@@ -7,11 +7,17 @@
 - `ComparableItem {asin, title, brand?, product_type?, sales_rank?, browse_node?, price?,
   attributes[], cannot_measure[]}`: one comparable product (or the seller's own, as `own`). It
   carries no seller id, offer id or SKU: those never leave the reader.
-- `PricePositionOut {min, median, max, own}`: the plain min/median/max of the comparables'
-  prices and where the seller's own price sits (`below`, `within`, `above`). No band, no fee.
-  All three use one currency and hold min <= median <= max (compared as Decimal, text kept).
+- `FactSourceOut {source, at}` (3.1.0): where a fact comes from and when it was read or saved.
+  `source` is documented text, not a closed list. An item carries `facts_source` (all but its
+  price) and `price_source`, null when it is not known (never guessed). They are added when the
+  answer is made and never stored inside an item: an older image refuses an unknown key there.
+- `PriceRangeOut {min, median, max}` (3.1.0, `ComparableSetOut.price_range`): the comparables'
+  prices alone, so a product with no price of its own still gets them.
+- `PricePositionOut {min, median, max, own, own_price?, own_source?}`: the plain min/median/max of
+  the comparables' prices and where the seller's own price sits (`below`, `within`, `above`), with
+  that price and its source. No band, no fee. All use one currency and hold min <= median <= max (compared as Decimal, text kept).
 - `ComparableSetOut {id, fetched_at, anchor_asin?, query[], own?, items[] (max 10), pricing,
-  partial, price_position?, cannot_measure[]}`: one stored refresh. No `price_position` when
+  partial, price_range?, price_position?, cannot_measure[]}`: one stored refresh. Neither when
   `pricing` is `role_missing` (every comparable price comes from the Pricing role). `items` never
   repeat an ASIN and never hold `own.asin` or `anchor_asin` (the anchor is the seller's own item).
 - `CompetitorsOut {listing_id, comparables?, cannot_measure[], last_refresh?}`: the listing's
@@ -47,8 +53,10 @@ __all__ = [
     "ComparableSetOut",
     "CompetitorRefreshOut",
     "CompetitorsOut",
+    "FactSourceOut",
     "MarketAmount",
     "PricePositionOut",
+    "PriceRangeOut",
     "PricingState",
 ]
 
@@ -58,6 +66,7 @@ MAX_ATTRIBUTES: Final = 20
 TITLE_MAX: Final = 500
 TEXT_MAX: Final = 200
 NAME_MAX: Final = 100
+SOURCE_MAX: Final = 64  # as services/market_data/own_price.py (pinned by test)
 # Amazon product types fit `^[A-Z0-9_]{1,64}$` (amazon/constants.py PRODUCT_TYPE_PATTERN), which
 # also fits the engine's ComparableRef cap (100), so a stored value can always be passed on.
 PRODUCT_TYPE_MAX: Final = 64
@@ -119,6 +128,18 @@ class ComparableAttribute(_Out):
     value: Text
 
 
+class FactSourceOut(_Out):
+    source: Annotated[NonBlankStr, Field(max_length=SOURCE_MAX)] = Field(
+        description=(
+            "Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: "
+            "Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. "
+            "`kuinn`: the value saved on the product in Kuinn. More can be added later: show an "
+            "unknown one with a neutral text."
+        )
+    )
+    at: AwareDatetime = Field(description="When the fact was read, or saved in Kuinn.")
+
+
 class ComparableItem(_Out):
     asin: Asin
     title: Title
@@ -131,6 +152,23 @@ class ComparableItem(_Out):
         default_factory=list
     )
     cannot_measure: Reasons = Field(default_factory=list)
+    facts_source: FactSourceOut | None = Field(
+        default=None,
+        description=(
+            "The source of the title, brand, product type, sales rank, browse node and "
+            "attributes. Null when it is not known."
+        ),
+    )
+    price_source: FactSourceOut | None = Field(
+        default=None,
+        description="The source of `price`. Null when there is no price or it is not known.",
+    )
+
+    @model_validator(mode="after")
+    def _a_price_source_has_its_price(self) -> Self:
+        if self.price_source is not None and self.price is None:
+            raise ValueError("price_source needs a price")
+        return self
 
     @model_validator(mode="after")
     def _unique_attribute_names(self) -> Self:
@@ -141,11 +179,10 @@ class ComparableItem(_Out):
         return self
 
 
-class PricePositionOut(_Out):
+class PriceRangeOut(_Out):
     min: MarketAmount
     median: MarketAmount
     max: MarketAmount
-    own: PricePlace
 
     @model_validator(mode="after")
     def _one_currency_in_order(self) -> Self:
@@ -153,7 +190,26 @@ class PricePositionOut(_Out):
             raise ValueError("min, median and max must use one currency")
         # Compared as Decimal only; the stored text is never rewritten (A3a).
         if not Decimal(self.min.amount) <= Decimal(self.median.amount) <= Decimal(self.max.amount):
-            raise ValueError("price_position must satisfy min <= median <= max")
+            raise ValueError("prices must satisfy min <= median <= max")
+        return self
+
+
+class PricePositionOut(PriceRangeOut):
+    own: PricePlace
+    own_price: MarketAmount | None = Field(
+        default=None, description="The seller's own price that was placed. Null when not kept."
+    )
+    own_source: FactSourceOut | None = Field(
+        default=None, description="The source of `own_price`. Null when it is not known."
+    )
+
+    @model_validator(mode="after")
+    def _own_price_is_in_the_range_currency(self) -> Self:
+        if self.own_price is None:
+            if self.own_source is not None:
+                raise ValueError("own_source needs an own_price")
+        elif self.own_price.currency != self.min.currency:
+            raise ValueError("own_price must use the currency of min, median and max")
         return self
 
 
@@ -177,13 +233,20 @@ class ComparableSetOut(_Out):
         )
     )
     partial: bool
+    price_range: PriceRangeOut | None = Field(
+        default=None,
+        description=(
+            "The lowest, middle and highest price of `items`, with no own price needed. Null when "
+            "too few items have a price, or when it was not worked out."
+        ),
+    )
     price_position: PricePositionOut | None = None
     cannot_measure: Reasons = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _no_position_without_the_pricing_role(self) -> Self:
-        if self.pricing == "role_missing" and self.price_position is not None:
-            raise ValueError("no price_position when the pricing role is missing")
+        if self.pricing == "role_missing" and (self.price_position or self.price_range):
+            raise ValueError("no price_position or price_range when the pricing role is missing")
         return self
 
     @model_validator(mode="after")

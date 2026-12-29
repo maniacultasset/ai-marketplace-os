@@ -616,3 +616,17 @@ async def test_view_maps_adapter_errors_to_signals(raised: Exception, signal: ty
         await view.search_comparables(["linen"], capabilities=matrix())
     with pytest.raises(signal):
         await view.read_competitive_pricing([ANCHOR], capabilities=matrix())
+
+
+def test_a_stored_item_holds_only_the_keys_an_older_image_reads() -> None:
+    """The answer models refuse an unknown key inside `items` and `own`, so a source (3.1.0) is
+    added when the answer is made and never stored there: after a way back every row still reads."""
+    known = {
+        "asin", "title", "brand", "product_type", "sales_rank", "browse_node", "price",
+        "attributes", "cannot_measure",
+    }  # fmt: skip
+    price = PriceRead("B0ITEM0001", MarketAmount("499.00", INR))
+    stored = job._item(item("B0ITEM0001"), price)
+    own = job._item(item(ANCHOR), None, own=MarketAmount("450.00", INR), is_own=True)
+    assert stored["price"] and own["price"]
+    assert set(stored) <= known and set(own) <= known

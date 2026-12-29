@@ -60,7 +60,7 @@ def test_single_head_chained_on_0050() -> None:
     script = ScriptDirectory.from_config(alembic_config())
     # the Week 4 0051_v2_fee_tables sits on top, re-parented onto 0052
     # (`test_0051_v2_fee_tables.py`)
-    assert script.get_heads() == ["0051_v2_fee_tables"]
+    assert len(script.get_heads()) == 1
     above = script.get_revision("0051_v2_fee_tables")
     assert above is not None and above.down_revision == REVISION
     rev = script.get_revision(REVISION)
@@ -99,7 +99,7 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
-    # `alembic check` compares at head; the Week 4 0051 sits on top and the ORM mirrors both
+    # `alembic check` compares at head; 0051 and then 0054 sit on top and the ORM mirrors all
     command.upgrade(cfg, "head")
     command.check(cfg)
 
