@@ -14,6 +14,8 @@ from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .publish_support import approved
 from .review_support import Made
+from .test_corrected_fact_resend import BARCODE as NAMES
+from .test_corrected_fact_resend import EAN, _approve, _correct, _refused
 from .test_first_refusals import _sku
 from .test_first_send_existing_sku import SELLER, _outcomes, _send
 from .test_publish_identifiers import _family, _new_version, _set_barcode
@@ -65,13 +67,14 @@ def _told(amz: AmzWorld, made: Made) -> list[tuple[Any, ...]]:
 async def _update(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> list[tuple[str, str]]:
     """The next version goes out: accepted, and no barcode in what was sent. The open warnings the
     seller's list of issues shows for the listing."""
-    calls = len(amz.state.calls)
+    calls, sends = len(amz.state.calls), len(_outcomes(amz, made))
     job_id = await _send(api, amz, await _new_version(amz.pub, made))
     sent = [c for c in amz.state.calls[calls:] if c["method"] in ("PUT", "PATCH")]
     assert sent and {c["method"] for c in sent} == {"PATCH"}
     assert BARCODE not in str(sent) and EXEMPTION not in str(sent)
     assert amz.pub.job(job_id)["status"] == "succeeded"
     assert _outcomes(amz, made)[-1][2] == "accepted"
+    assert len(_outcomes(amz, made)) == sends + 1
     assert amz.pub.listing(made.listing_id)["status"] == "published"
     read = await api.get(
         "/api/v1/issues",
@@ -115,6 +118,56 @@ async def test_a_changed_barcode_is_told_until_amazon_shows_it(
     await _sync(amz.pub, made.listing_id)
     assert await _update(api, amz, made) == []
     assert _told(amz, made) == []
+
+
+async def test_the_warning_asks_for_no_send_and_no_edit_in_kuinn(
+    api: httpx.AsyncClient, amz: AmzWorld
+) -> None:
+    made = await approved(amz.pub)
+    await _send(api, amz, made)
+    _set_barcode(amz.pub, amz.pub.listing(made.listing_id)["product_id"], NEW)
+    await _update(api, amz, made)
+    owner = amz.world.headers("owner@acme.test")
+    params = {"listing_id": str(made.listing_id), "status": "open"}
+    read = await api.get("/api/v1/issues", params=params, headers=owner)
+    (row,) = read.json()["data"]
+    assert (row["retry_class"], row["fix_action"], row["auto_fixable"]) == (
+        "user_action",
+        None,
+        False,
+    )
+    assert row["kind"] == "other"  # a "barcode" row is corrected on the product in Kuinn
+    url = f"/api/v1/listings/{made.listing_id}/resolution"
+    step = (await api.get(url, headers=owner)).json()["next_step"]
+    assert step["kind"] == "none"
+    assert not amz.pub.rows(
+        "SELECT kind FROM job_runs WHERE listing_id = %s AND status = 'queued' "
+        "AND kind <> 'listing_status_sync'",
+        [made.listing_id],
+    )
+    assert amz.pub.scalar("SELECT count(*) FROM human_tasks") == 0
+
+
+async def test_a_barcode_corrected_before_amazon_took_the_listing_is_not_told(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first create was refused with the old barcode, the second accepted with the new one."""
+    made = await _refused(api, amz, monkeypatch, "100980", NAMES)
+    fixed = await _correct(api, amz, made, **EAN)
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    await _send(api, amz, fixed)
+    assert [o[1:3] for o in _outcomes(amz, made)][-1] == ("create", "accepted")
+    assert await _update(api, amz, fixed) == []
+
+
+async def test_a_barcode_taken_away_in_kuinn_is_not_told(
+    api: httpx.AsyncClient, amz: AmzWorld
+) -> None:
+    """Nothing is there to put on Amazon in its place, and no read could ever settle it."""
+    made = await approved(amz.pub)
+    await _send(api, amz, made)
+    _set_barcode(amz.pub, amz.pub.listing(made.listing_id)["product_id"], None)
+    assert await _update(api, amz, made) == []
 
 
 async def test_an_update_with_the_same_barcode_says_nothing(

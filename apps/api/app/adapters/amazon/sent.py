@@ -129,7 +129,8 @@ def unsent_identifiers(
 ) -> dict[str, ErrorItem]:
     """The items whose barcode or exemption is no longer the one Amazon accepted, by SKU: an
     update never carries it. `taken` is the `sent_record` of each accepted item's create, `shown`
-    the attributes of a later read: one that has the new barcode settles it."""
+    the attributes of a later read: one that has the new barcode settles it. A barcode taken away
+    in Kuinn has nothing to put in its place, so it is not told."""
     mapped, _errors = build(item, schema=False, require_identifier=False)
     out: dict[str, ErrorItem] = {}
     for one in mapped:
@@ -137,7 +138,7 @@ def unsent_identifiers(
         first = taken.get(sku)
         was = _identity(first.get("attributes") if isinstance(first, Mapping) else None)
         now = _identity(one.payload["attributes"])
-        if not was or now == was or (now and now <= _identity(shown.get(sku))):
+        if not was or not now or now == was or now <= _identity(shown.get(sku)):
             continue
         problem = error(
             fact_path(one.unit, "identifier"),
