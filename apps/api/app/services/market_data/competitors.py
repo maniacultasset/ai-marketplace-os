@@ -38,7 +38,9 @@ names the source and the time of each fact (T14): an item's facts and price by t
 (`amazon_catalog`, `amazon_price`), the own price as the refresh kept it (`own_price.py`) or, when
 the product's is placed, as it is saved now. They are added to the answer, never to a stored item.
 A set from before the source was kept has none for its own price: null, never a guess.
-`price_range` is the range alone, also with no own price. `last_refresh`
+`price_range` is the range alone, also with no own price. `insights` (`insights.py`) is what the
+products show, the gaps, the advice and the brief, worked out here from the stored items and the
+seller's product as it is now (`own_side.py`); it is null with no item. `last_refresh`
 is the listing's newest refresh job (its status, and why it stopped when it read nothing), so a
 cancelled, failed or stopped refresh never reads as a new set.
 
@@ -82,8 +84,17 @@ from app.repositories.jobs import EnqueueSpec
 from app.repositories.uow import TenantUnitOfWork, repositories_on, tenant_uow
 from app.services.idempotency import idempotent
 from app.services.market_data.comparables import PriceRange, price_position, price_range
+from app.services.market_data.insights import (
+    FROM_CATALOG,
+    FROM_PRICE_READ,
+    OwnSide,
+    Prices,
+    insights,
+)
 from app.services.market_data.own_price import OwnPrice, read_own_price, saved_price
+from app.services.market_data.own_side import listing_side, product_side
 from app.services.market_data.product_reads import amazon_type, product_price, research_owner
+from app.services.market_data.shown_facts import found_items
 
 __all__ = [
     "COMPETITOR_REFRESH_COOLDOWN_S",
@@ -125,10 +136,6 @@ REFRESH_STOPS: Final = ("no_item", "switch_off")
 INCOMPLETE_RESULTS: Final[Mapping[str, Sequence[str]]] = MappingProxyType(
     {"partial": ("true",), "pricing": ("role_missing",)}
 )
-
-# where the facts of a stored item come from (`FactSourceOut.source`)
-FROM_CATALOG: Final = "amazon_catalog"
-FROM_PRICE_READ: Final = "amazon_price"
 
 COOLDOWN_LIMIT: Final = "competitor_refresh_cooldown"
 FAIL_COOLDOWN_LIMIT: Final = "competitor_refresh_fail_cooldown"
@@ -389,10 +396,11 @@ def _range(found: PriceRange) -> dict[str, Any]:
     return {"min": _money(found.min), "median": _money(found.median), "max": _money(found.max)}
 
 
-def _set(row: Any, saved: OwnPrice | None, currency: str) -> dict[str, Any]:
+def _set(row: Any, saved: OwnPrice | None, currency: str, side: OwnSide | None) -> dict[str, Any]:
     """The answer of a stored set, its range and price position recomputed as the refresh
     computed them (module docstring): none when the pricing role is missing, and no position with
-    no own price. `saved` is the own price of a set with no stored `own`. Never changes the row."""
+    no own price. `saved` is the own price of a set with no stored `own`, `side` the seller's product
+    for the insights. Never changes the row."""
     own, own_source = _own(row, saved)
     items = [i for i in (row.items or []) if isinstance(i, Mapping)]
     prices = [_amount(i.get("price")) for i in items]
@@ -434,6 +442,21 @@ def _set(row: Any, saved: OwnPrice | None, currency: str) -> dict[str, Any]:
             }
         ),
         "cannot_measure": reasons,
+        "insights": (
+            None
+            if side is None
+            else insights(
+                found_items(items),
+                side,
+                Prices(
+                    each={i["asin"]: p for i, p in zip(items, prices, strict=True) if p},
+                    spread=spread,
+                    own=own,
+                    own_source=own_source,
+                ),
+                read_at=row.fetched_at,
+            )
+        ),
     }
 
 
@@ -471,9 +494,10 @@ async def competitors_view(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> dict
         and found.pricing != "role_missing"
         else None
     )
+    side = await listing_side(uow, listing) if found is not None and found.items else None
     return {
         "listing_id": listing.id,
-        "comparables": None if found is None else _set(found, saved, _currency()),
+        "comparables": None if found is None else _set(found, saved, _currency(), side),
         "cannot_measure": [],
         "last_refresh": _last_refresh(newest),
     }
@@ -490,7 +514,8 @@ async def product_research_view(uow: TenantUnitOfWork, product_id: uuid.UUID) ->
     comparables = None
     if found is not None:
         saved = await product_price(uow, product)
-        comparables = _set(found, saved, _currency())
+        side = await product_side(uow, product.id) if found.items else None
+        comparables = _set(found, saved, _currency(), side)
         if saved is not None:
             # the job always lists `price` (it stores no own item); the product has one now
             comparables["cannot_measure"] = [

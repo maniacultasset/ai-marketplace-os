@@ -258,7 +258,7 @@ def test_no_products_no_advice() -> None:
 def test_no_sentence_tells_to_ask_less_and_none_has_an_em_dash() -> None:
     """Every string of the modules that write to the seller, not only the ones made here."""
     folder = Path(advice_module.__file__).parent
-    for name in ("gaps", "advice", "brief"):
+    for name in ("gaps", "advice", "brief", "insights"):
         path = folder / f"{name}.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docs = {

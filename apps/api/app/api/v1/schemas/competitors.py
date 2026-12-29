@@ -20,6 +20,10 @@
   partial, price_range?, price_position?, cannot_measure[]}`: one stored refresh. Neither when
   `pricing` is `role_missing` (every comparable price comes from the Pricing role). `items` never
   repeat an ASIN and never hold `own.asin` or `anchor_asin` (the anchor is the seller's own item).
+- `ResearchInsightsOut` (3.1.0, `ComparableSetOut.insights`): what the products show (`facts`,
+  `usual_images`, `words`), what the seller's product lacks beside them (`gaps`), the `advice` and
+  the `brief`, each row with its products, its source and its time. Worked out at each read, never
+  stored. No value, sentence or picture of another product is in it, only counts and ASINs.
 - `CompetitorsOut {listing_id, comparables?, cannot_measure[], last_refresh?}`: the listing's
   latest set, or null before the first refresh.
 - `ProductResearchOut {product_id, comparables?, cannot_measure[], last_refresh?}` (3.1.0): the same
@@ -30,7 +34,7 @@
 Every model refuses unknown keys. Third-party text is capped (title 500, product type 64, other
 text 200, at most 20 attributes with unique names). The attributes of an item are the facts Amazon's
 catalog gives of it and its image count (V2 week 2 T20; the names: `adapters.market.FACT_NAMES`). `cannot_measure` is a closed list: a member added later is a MAJOR change
-(RULES §11). There is no gaps field (Q14: later, as a nullable expand).
+(RULES §11).
 """
 
 from __future__ import annotations
@@ -44,12 +48,18 @@ from mkos_schemas.enums import JobState
 from pydantic import AfterValidator, AwareDatetime, ConfigDict, Field, model_validator
 
 __all__ = [
+    "MAX_ADVICE",
     "MAX_ATTRIBUTES",
     "MAX_COMPARABLES",
     "MAX_QUERY_TERMS",
+    "MAX_WORDS",
     "PRODUCT_TYPE_MAX",
     "TEXT_MAX",
     "TITLE_MAX",
+    "AdviceOut",
+    "BriefFactOut",
+    "BriefOut",
+    "BriefRefusedOut",
     "CannotMeasure",
     "ComparableAttribute",
     "ComparableItem",
@@ -57,11 +67,17 @@ __all__ = [
     "CompetitorRefreshOut",
     "CompetitorsOut",
     "FactSourceOut",
+    "GapOut",
     "MarketAmount",
     "PricePositionOut",
     "PriceRangeOut",
     "PricingState",
     "ProductResearchOut",
+    "ResearchInsightsOut",
+    "SeenFactOut",
+    "SpecialFactOut",
+    "TitleWordOut",
+    "UsualImagesOut",
 ]
 
 MAX_COMPARABLES: Final = 10
@@ -74,6 +90,9 @@ SOURCE_MAX: Final = 64  # as services/market_data/own_price.py (pinned by test)
 # Amazon product types fit `^[A-Z0-9_]{1,64}$` (amazon/constants.py PRODUCT_TYPE_PATTERN), which
 # also fits the engine's ComparableRef cap (100), so a stored value can always be passed on.
 PRODUCT_TYPE_MAX: Final = 64
+SENTENCE_MAX: Final = 1000
+MAX_WORDS: Final = 20  # as services/market_data/title_words.py (pinned by test)
+MAX_ADVICE: Final = 10
 
 # Why a value could not be measured. `reviews` and `ratings` are always listed (no scraping);
 # `product_type`: the anchor's product type is unknown, so the same-type filter was not applied;
@@ -224,6 +243,188 @@ class PricePositionOut(PriceRangeOut):
         return self
 
 
+# What a research says beside the products (3.1.0; V2 week 2 T22, T24, T30, T31, T32), worked out
+# when the page is read. The names of a state, result, kind, action or reason are documented texts.
+Name = Annotated[NonBlankStr, Field(max_length=NAME_MAX)]
+Sentence = Annotated[NonBlankStr, Field(max_length=SENTENCE_MAX)]
+ProductCount = Annotated[int, Field(ge=1, le=MAX_COMPARABLES)]
+Products = Annotated[list[Asin], Field(max_length=MAX_COMPARABLES), AfterValidator(_unique)]
+FACT_NAME: Final = "`fit`, `fabric`, `sleeve`, `pattern`, `gsm`, `neck` or `color`."
+
+
+class SeenFactOut(_Out):
+    name: Name = Field(description=FACT_NAME)
+    label: Name = Field(description="The fact in the seller's words, as `sleeve length`.")
+    products: Products = Field(description="The ASINs of `items` that show it.")
+    of: ProductCount = Field(description="How many products were looked at: `4 of 5`.")
+    state: Name = Field(
+        description=(
+            "How it is with the seller's product. `in_text`: the listing text says it. `no_text`: "
+            "the seller told it, and there is no listing text yet. `varies`: it differs between "
+            "sizes or colours. `not_in_text`, `not_told`, `not_applicable`: see `gaps`. Show an "
+            "unknown one as no state."
+        )
+    )
+    source: FactSourceOut
+
+
+class UsualImagesOut(_Out):
+    count: Annotated[int, Field(ge=1)] = Field(
+        description="The usual number of pictures: the middle one of the known counts."
+    )
+    products: Products = Field(description="The ASINs whose number of pictures is known.")
+    of: ProductCount
+    source: FactSourceOut
+
+
+class TitleWordOut(_Out):
+    text: Text
+    products: Products = Field(description="The ASINs whose title uses it.")
+    of: ProductCount
+    in_facts: bool = Field(
+        description=(
+            "True: the word is true for the seller's product. False: it is not in the seller's "
+            "facts. That does not mean that it is wrong."
+        )
+    )
+    source: FactSourceOut
+
+
+class GapOut(_Out):
+    name: Name = Field(description=FACT_NAME)
+    label: Name
+    result: Name = Field(
+        description=(
+            "`not_in_text`: the seller told it, and the title, bullets and description do not say "
+            "it. `not_told`: the seller did not tell it, or not for sure. `not_applicable`: it "
+            "does not apply to this product, so there is nothing to do."
+        )
+    )
+    text: Sentence
+    products: Products
+    of: ProductCount
+    source: FactSourceOut
+
+
+class AdviceOut(_Out):
+    kind: Name = Field(
+        description=(
+            "`price`, `facts`, `photos`, `words` or `stand_out`. `facts` can come up to three "
+            "times. Show an unknown one with its text alone."
+        )
+    )
+    text: Sentence = Field(description="A fixed sentence in plain English, ready to show.")
+    products: Products = Field(description="The ASINs of `items` it rests on.")
+    action: Name | None = Field(
+        default=None,
+        description=(
+            "Where the seller can act: `product_facts` (edit the product), `listing_text` (edit "
+            "the listing) or `photos`. Null when there is nothing to open."
+        ),
+    )
+    sources: Annotated[list[FactSourceOut], Field(min_length=1, max_length=3)]
+
+
+class BriefFactOut(_Out):
+    name: Name = Field(description=FACT_NAME)
+    label: Name
+    value: Text | None = Field(
+        default=None,
+        description=(
+            "The seller's own value. Null: not told, so it is not to be written. It is never the "
+            "value of another product."
+        ),
+    )
+    value_source: FactSourceOut | None = None
+    products: Products = Field(description="The ASINs that show this fact.")
+    of: ProductCount
+    source: FactSourceOut
+
+    @model_validator(mode="after")
+    def _a_value_has_its_source(self) -> Self:
+        if (self.value is None) != (self.value_source is None):
+            raise ValueError("a value and its source come together")
+        return self
+
+
+class SpecialFactOut(_Out):
+    name: Name = Field(description=FACT_NAME)
+    label: Name
+    value: Text
+    products: Products = Field(description="The ASINs that show the same value; often none.")
+    source: FactSourceOut
+
+
+class BriefOut(_Out):
+    products: ProductCount = Field(description="How many similar products it rests on.")
+    price_range: PriceRangeOut | None = None
+    price_source: FactSourceOut | None = None
+    usual_images: UsualImagesOut | None = None
+    gaps: Annotated[list[GapOut], Field(max_length=MAX_ATTRIBUTES)] = Field(default_factory=list)
+    facts_first: Annotated[list[BriefFactOut], Field(max_length=MAX_ATTRIBUTES)] = Field(
+        default_factory=list,
+        description="For the writer: the facts to show first, most shown first.",
+    )
+    allowed_words: Annotated[list[TitleWordOut], Field(max_length=MAX_WORDS)] = Field(
+        default_factory=list,
+        description="For the writer: words of similar titles that are true for this product.",
+    )
+    special: Annotated[list[SpecialFactOut], Field(max_length=MAX_ATTRIBUTES)] = Field(
+        default_factory=list,
+        description="For the writer: what the seller's product has and few of the others show.",
+    )
+    photo_advice: AdviceOut | None = None
+
+
+class BriefRefusedOut(_Out):
+    field: Name = Field(description="`facts_first`, `allowed_words` or `special`.")
+    name: Text = Field(description="The fact, or the word, that stopped the brief.")
+    why: Name = Field(
+        description=(
+            "`another_brand`: it holds the name of a brand of the research. `copied_text`: it has "
+            "the same words as the title of another product."
+        )
+    )
+    text: Sentence
+
+
+class ResearchInsightsOut(_Out):
+    facts: Annotated[list[SeenFactOut], Field(max_length=MAX_ATTRIBUTES)] = Field(
+        default_factory=list,
+        description="The facts that more than half of the products show, most shown first.",
+    )
+    usual_images: UsualImagesOut | None = Field(
+        default=None,
+        description="Null when fewer than 2 counts are known. Null is not known, never 0.",
+    )
+    words: Annotated[list[TitleWordOut], Field(max_length=MAX_WORDS)] = Field(
+        default_factory=list,
+        description=(
+            "Words that products of at least 2 brands use in their titles, most used first. No "
+            "brand of the research is among them."
+        ),
+    )
+    text_note: Sentence | None = Field(
+        default=None,
+        description=(
+            "Set when the product has no listing text yet. Then no gap is `not_in_text`. Null "
+            "when there is a text."
+        ),
+    )
+    gaps: Annotated[list[GapOut], Field(max_length=MAX_ATTRIBUTES)] = Field(default_factory=list)
+    advice: Annotated[list[AdviceOut], Field(max_length=MAX_ADVICE)] = Field(default_factory=list)
+    brief: BriefOut | None = Field(
+        default=None, description="Null when it was refused: `brief_refused` says why."
+    )
+    brief_refused: BriefRefusedOut | None = None
+
+    @model_validator(mode="after")
+    def _a_brief_or_why_not(self) -> Self:
+        if (self.brief is None) == (self.brief_refused is None):
+            raise ValueError("exactly one of brief and brief_refused is set")
+        return self
+
+
 class ComparableSetOut(_Out):
     id: UUID
     fetched_at: AwareDatetime
@@ -253,6 +454,14 @@ class ComparableSetOut(_Out):
     )
     price_position: PricePositionOut | None = None
     cannot_measure: Reasons = Field(default_factory=list)
+    insights: ResearchInsightsOut | None = Field(
+        default=None,
+        description=(
+            "What the products show, what the seller's product lacks beside them, the advice and "
+            "the brief. Worked out at each read from this research and the product as it is now. "
+            "Null when `items` is empty or the product is gone."
+        ),
+    )
 
     @model_validator(mode="after")
     def _no_position_without_the_pricing_role(self) -> Self:
