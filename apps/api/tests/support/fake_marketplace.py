@@ -115,7 +115,15 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   become `bullet_point` and `product_description`, so an imported row can be brought into
   Kuinn). `spapi_report_body gzip_bomb|corrupt_gzip|redirect|content_encoding` is a one-shot
   download fault.
-  `FakeConfig.enforce_quotas` gives each SP-API read op a token bucket at Amazon's published rate
+- One store: `/__control spapi_one_store true` (sticky; off by default) also makes each
+  `spapi_catalog_listings` row one item of the seller that GET, PUT and PATCH see. AMAZON (the
+  reference pages): getListingsItem "returns details about a listings item for a selling partner",
+  putListingsItem "creates a new or fully updates an existing listings item". `spapi_deleted [sku]`
+  (sticky): the seller deleted the item; it is stored again only by a PUT. AMAZON (the page of
+  getListingsItem): a read of an unknown item is 404. `spapi_unknown_change 404|400|invalid|accepted`
+  (sticky) is what a PATCH of an unknown SKU answers; no item is ever made. GUESS: the page of
+  patchListingsItem does not say it, so nothing may rest on one of these answers.
+- `FakeConfig.enforce_quotas` gives each SP-API read op a token bucket at Amazon's published rate
   and burst (`QUOTAS`, on `FakeConfig.clock`), answering 429 when it is empty.
 - SI13 (T2): more `spapi_scenario` names. Read side: `wrong_product_type` (a GET's
   `summaries[0].productType` is `PANTS`, whatever was sent), `reassign_burst` (a GET carries three
@@ -317,6 +325,10 @@ class FakeState:
     spapi_summary: dict[str, str] = field(default_factory=dict)
     spapi_body: str | None = None
     spapi_get: dict[str, str] = field(default_factory=dict)
+    # ---- one store for every item of the seller, whoever made it ----
+    spapi_one_store: bool = False
+    spapi_deleted: set[str] = field(default_factory=set)
+    spapi_unknown_change: str = "404"
     # ---- v2-1 T12: the snapshot read (offers and enforcements, both sticky) ----
     spapi_offer: dict[str, str] = field(default_factory=dict)
     spapi_stock: dict[str, list[Any]] = field(default_factory=dict)
@@ -719,6 +731,14 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
             "buyable_only",
         )
         state.spapi_get.update({k: v for k, v in gets.items() if v in states})
+    if isinstance(body.get("spapi_one_store"), bool):
+        state.spapi_one_store = body["spapi_one_store"]
+    if body.get("spapi_unknown_change") in ("404", "400", "invalid", "accepted"):
+        state.spapi_unknown_change = body["spapi_unknown_change"]
+    if isinstance(body.get("spapi_deleted"), list):
+        state.spapi_deleted |= {str(sku) for sku in body["spapi_deleted"]}
+        for key in [k for k in state.spapi_items if k[1] in state.spapi_deleted]:
+            del state.spapi_items[key]
     offers = body.get("spapi_offer")
     if isinstance(offers, dict):
         state.spapi_offer.update({str(k): str(v) for k, v in offers.items()})
@@ -780,6 +800,7 @@ def reset_prefix(state: FakeState, prefix: str) -> int:
     gone = [key for key in state.spapi_items if key[1].startswith(prefix)]
     for key in gone:
         del state.spapi_items[key]
+    state.spapi_deleted = {s for s in state.spapi_deleted if not s.startswith(prefix)}
     for table in (
         state.spapi_issues,
         state.spapi_get,
@@ -1090,6 +1111,8 @@ async def _spapi(state: FakeState, request: Request) -> Response:
     if shaped == "malformed_json":
         return Response(f'{{"sku": "{sku}", "status": "ACC', media_type="application/json")
     key = (seller, sku)
+    if state.spapi_one_store:
+        _store_row(state, key)
     if request.method == "GET":
         included = request.query_params.get("includedData", "").split(",")
         return _spapi_get(
@@ -1137,6 +1160,23 @@ def _accepted(state: FakeState, sku: str, issues: list[dict[str, Any]], status: 
     )
 
 
+def _store_row(state: FakeState, key: tuple[str, str]) -> None:
+    """`spapi_one_store`: the scripted catalog row of the SKU is kept as an item, once."""
+    row = None if key in state.spapi_items else _search_item(state, *key)
+    if row is None:
+        return
+    (summary,) = row["summaries"]
+    state.spapi_items[key] = {
+        "productType": summary["productType"],
+        "attributes": row["attributes"],
+        "issues": [],
+        "asin": summary["asin"],
+    }
+    state.spapi_summary.setdefault(key[1], "BUYABLE")
+    for offer in row["offers"]:
+        state.spapi_offer.setdefault(key[1], offer["price"]["amount"])
+
+
 def _spapi_put(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -> Response:
     sku = key[1]
     attributes = body.get("attributes")
@@ -1158,6 +1198,7 @@ def _spapi_put(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -> 
         "productType": body["productType"],
         "attributes": {k: v for k, v in attributes.items() if k not in rejected},
         "issues": issues,
+        **{k: v for k, v in state.spapi_items.get(key, {}).items() if k == "asin"},
     }
     return _accepted(state, sku, issues, "ACCEPTED")
 
@@ -1165,6 +1206,10 @@ def _spapi_put(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -> 
 def _spapi_patch(state: FakeState, key: tuple[str, str], body: dict[str, Any]) -> Response:
     stored = state.spapi_items.get(key)
     if stored is None:
+        if state.spapi_unknown_change == "400":
+            return _errors("InvalidInput", "The requested listing cannot be changed.", 400)
+        if state.spapi_unknown_change in ("invalid", "accepted"):
+            return _accepted(state, key[1], [], state.spapi_unknown_change.upper())
         return _errors("NOT_FOUND", "The requested listing was not found.", 404)
     patches = body.get("patches")
     if not isinstance(patches, list) or not patches:
@@ -1224,6 +1269,10 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False, 
         ),
         "status": statuses,
     }
+    if "asin" in stored:  # a catalog row kept as an item
+        summary["asin"] = stored["asin"]
+        for entry in stored["attributes"].get("item_name", [])[:1]:
+            summary["itemName"] = entry["value"]
     if mode == "no_asin":
         del summary["asin"]
     shown = state.spapi_shown.get(key[1], {})
@@ -1944,6 +1993,8 @@ def _token_auth(state: FakeState, request: Request) -> Response | None:
 def _catalog_row(state: FakeState, sku: str) -> dict[str, Any] | None:
     """The scripted catalog row of `sku` (first wins), through an index built once per catalog,
     so a 10,000-row catalog search stays cheap (the rate simulation, T25)."""
+    if sku in state.spapi_deleted:
+        return None
     rows = state.spapi_catalog_listings.get("rows") or []
     index = state.spapi_catalog_listings.get("_index")
     if not isinstance(index, dict) or state.spapi_catalog_listings.get("_indexed") is not rows:

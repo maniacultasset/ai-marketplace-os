@@ -385,3 +385,76 @@ async def test_the_sample_forms_are_knobs_and_the_defaults_stay(fake: Any) -> No
         },
     )
     assert await seen() == ("ID323", 32, list, "new")
+
+
+async def _control(client: httpx.AsyncClient, **body: Any) -> None:
+    assert (await client.post("/__control", json=body)).status_code == 200
+
+
+TITLE_PATCH = {
+    "productType": "KURTA",
+    "patches": [{"op": "replace", "path": "/attributes/item_name", "value": [{"value": "New"}]}],
+}
+ROW = {"sku": "OLD-1", "asin": "B0OLD00001", "item_name": "An old listing", "price": "499.00"}
+
+
+async def _title(client: httpx.AsyncClient, token: str, sku: str) -> str | None:
+    """The title a read of the SKU answers; None when the SKU is unknown."""
+    got = await client.get(f"{BASE}/{sku}", params=Q, headers=_h(token))
+    if got.status_code == 404:
+        return None
+    assert got.status_code == 200, got.text
+    return str(got.json()["attributes"]["item_name"][0]["value"])
+
+
+async def test_a_report_row_is_one_item_for_reads_and_writes_with_the_knob(fake: Any) -> None:
+    client, token, _ = fake
+    await _control(client, spapi_catalog_listings={"rows": [ROW]})
+    assert await _title(client, token, "OLD-1") is None  # the default: only the search sees it
+    await _control(client, spapi_one_store=True)
+    assert await _title(client, token, "OLD-1") == "An old listing"
+    got = await client.get(f"{BASE}/OLD-1", params=Q, headers=_h(token))
+    assert got.json()["summaries"][0]["asin"] == "B0OLD00001"
+    changed = await client.patch(f"{BASE}/OLD-1", params=Q, json=TITLE_PATCH, headers=_h(token))
+    assert changed.json()["status"] == "ACCEPTED"
+    assert await _title(client, token, "OLD-1") == "New"
+    await client.put(f"{BASE}/OLD-1", params=Q, json=_body(), headers=_h(token))
+    assert await _title(client, token, "OLD-1") == "Kurta"  # one item: written over
+    assert await _title(client, token, "OTHER") is None
+
+
+@pytest.mark.parametrize(
+    ("knob", "status", "body_status"),
+    [
+        (None, 404, None),
+        ("404", 404, None),
+        ("400", 400, None),
+        ("invalid", 200, "INVALID"),
+        ("accepted", 200, "ACCEPTED"),
+    ],
+)
+async def test_a_change_to_an_unknown_sku_makes_no_item(
+    fake: Any, knob: str | None, status: int, body_status: str | None
+) -> None:
+    client, token, app = fake
+    if knob is not None:
+        await _control(client, spapi_unknown_change=knob)
+    got = await client.patch(f"{BASE}/NONE-1", params=Q, json=TITLE_PATCH, headers=_h(token))
+    assert (got.status_code, got.json().get("status")) == (status, body_status)
+    assert app.state.fake.spapi_items == {}
+    assert await _title(client, token, "NONE-1") is None
+
+
+async def test_a_deleted_item_is_unknown_to_reads_and_changes_until_it_is_made_again(
+    fake: Any,
+) -> None:
+    client, token, _ = fake
+    await _control(client, spapi_catalog_listings={"rows": [ROW]}, spapi_one_store=True)
+    await client.put(f"{BASE}/SKU-1", params=Q, json=_body(), headers=_h(token))
+    await _control(client, spapi_deleted=["SKU-1", "OLD-1"])
+    for sku in ("SKU-1", "OLD-1"):
+        assert await _title(client, token, sku) is None
+        got = await client.patch(f"{BASE}/{sku}", params=Q, json=TITLE_PATCH, headers=_h(token))
+        assert got.status_code == 404
+    await client.put(f"{BASE}/SKU-1", params=Q, json=_body(), headers=_h(token))
+    assert await _title(client, token, "SKU-1") == "Kurta"
