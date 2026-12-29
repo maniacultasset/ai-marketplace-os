@@ -6,6 +6,7 @@ and their usual number of pictures. Pure; worked out when the page is read, neve
   product shows a fact when Amazon's catalog has it or its title says it, also when the two do not
   agree on the value. No value of another product is given here. A product where we saw no fact is
   only that: it is never counted as one without it.
+- `title_values(item)`: the necks, colours and GSM that a title says, by fact.
 - `most_show(shown)`: the facts that more than half of the products show, and at least
   `MIN_PRODUCTS`.
 - `usual_images(items)`: the middle one of the known picture counts (the lower one of two), so it
@@ -36,6 +37,7 @@ __all__ = [
     "found_items",
     "most_show",
     "shown_facts",
+    "title_values",
     "usual_images",
 ]
 
@@ -102,17 +104,24 @@ def _item(row: object) -> CatalogItemRead | None:
         return None
 
 
+def title_values(item: CatalogItemRead) -> dict[str, set[str]]:
+    """What the title says of the facts that `title_facts` does not read."""
+    found: dict[str, set[str]] = {}
+    words = without_names(tokens(item.title), [item.brand] if item.brand else [])
+    for _, _, means in phrases(words):
+        for key, value in means:
+            if key in _TITLE_LISTS:
+                found.setdefault(_TITLE_LISTS[key], set()).add(value)
+    weights = set(_GSM.findall(item.title or ""))
+    return {**found, "gsm": weights} if weights else found
+
+
 def _in_title(item: CatalogItemRead) -> set[str]:
     read = title_facts(item.title, item.brand)
     found = {
         fact for fact in ("fit", "fabric", "sleeve", "pattern") if getattr(read, fact) is not None
     }
-    words = without_names(tokens(item.title), [item.brand] if item.brand else [])
-    for _, _, means in phrases(words):
-        found |= {_TITLE_LISTS[key] for key, _ in means if key in _TITLE_LISTS}
-    if _GSM.search(item.title or ""):
-        found.add("gsm")
-    return found
+    return found | set(title_values(item))
 
 
 def shown_facts(items: Sequence[CatalogItemRead]) -> tuple[ShownFact, ...]:

@@ -34,6 +34,13 @@ def test_the_clients_example() -> None:
     assert [(s.name, s.value) for s in brief.special] == [("gsm", "240 GSM"), ("color", "Black")]
 
 
+def test_the_writer_gets_no_special_fact_that_the_others_have_too() -> None:
+    rows = [item(n, "Men Round Neck T-Shirt", f"Maker{n}", fit="Boxy Fit") for n in range(1, 6)]
+    brief = _brief(rows, neckline="Round Neck", fit="Boxy Fit")
+    assert isinstance(brief, Brief)
+    assert brief.special == ()
+
+
 def test_a_fact_that_does_not_apply_is_not_shown_first() -> None:
     brief = _brief(sleeve_length="N/A", fit="Oversized")
     assert isinstance(brief, Brief)
@@ -45,7 +52,7 @@ def test_a_fact_that_does_not_apply_is_not_shown_first() -> None:
     [
         ({"fabric_type": "RiverTee cotton"}, "facts_first", "fabric"),
         ({"fabric_type": "Same as River Tee's"}, "facts_first", "fabric"),
-        ({"color": "Oakmark black"}, "special", "color"),
+        ({"color": "Black, Oakmark"}, "special", "color"),
     ],
 )
 def test_another_brands_name_is_refused(says: dict[str, Any], field: str, name: str) -> None:

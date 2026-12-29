@@ -13,7 +13,10 @@ there is a place to act, the `action`: `product_facts`, `listing_text` or `photo
   line when the usual number is not known, or when nothing is missing and there are as many.
 - `words`: the words of similar titles that are true for this product, and not in its text yet.
 - `stand_out`: the seller's own facts that fewer than half of the products show with the same value
-  (`special_facts`). A product where we saw no value is not called different.
+  (`special_facts`). A product that shows no value is not called different. One whose value we
+  cannot read may have the same, so it counts as one that has it; and a value of the seller that
+  no list knows (`Boxy Fit`, a mix with shares) cannot be compared, so it is never special. The
+  line says that a fact is on many products only when that was seen.
 
 `own_photos(details, states, colours=)` counts the seller's photos as a buyer sees them: without a
 photo that failed its checks and without the packaging label, which is never published. For a style
@@ -35,13 +38,15 @@ from app.adapters.market import CatalogItemRead, MarketAmount
 from app.services.market_data.comparables import PriceRange
 from app.services.market_data.gaps import FactState, fact_states, named
 from app.services.market_data.own_product import OwnProduct
-from app.services.market_data.own_words import meanings_of
+from app.services.market_data.own_words import meanings_of, text_says
+from app.services.market_data.product_words import tokens
 from app.services.market_data.shown_facts import (
     FACTS,
     LABELS,
     ShownFact,
     most_show,
     shown_facts,
+    title_values,
     usual_images,
 )
 from app.services.market_data.similar import gsm_number, item_facts
@@ -269,44 +274,90 @@ def _words(items: Sequence[CatalogItemRead], own: OwnProduct, text: str | None) 
 # ---- what stands out ----
 
 
-def _same(item: CatalogItemRead, fact: str, value: str) -> bool:
+@dataclass(frozen=True, slots=True)
+class _Compared:
+    """One fact the seller told, beside the products."""
+
+    fact: SpecialFact
+    known: bool  # the seller's value can be compared
+    unsure: int  # the products that show a value we cannot compare
+
+    def common(self, of: int) -> bool:
+        return len(self.fact.products) * 2 >= of
+
+    def special(self, of: int) -> bool:
+        return self.known and (len(self.fact.products) + self.unsure) * 2 < of
+
+
+def _meant(fact: str, value: str) -> frozenset[str]:
     if fact == "gsm":
         weight = gsm_number(value)
-        return weight is not None and item_facts(item).gsm == weight
-    mine = meanings_of(fact, value)
-    if fact in ("neck", "color"):
-        said = dict(item.attributes).get(fact)
-        if fact == "color":
-            theirs = canonical("color", said) or title_colour(item.title or "")
-        else:
-            theirs = canonical("neckline", said)
-    else:
-        theirs = getattr(item_facts(item), fact)
-    return theirs is not None and theirs in mine
+        return frozenset() if weight is None else frozenset({str(weight)})
+    return meanings_of(fact, value)
 
 
-def special_facts(items: Sequence[CatalogItemRead], own: OwnProduct) -> tuple[SpecialFact, ...]:
-    """The seller's facts that fewer than half of the products show with the same value."""
+def _theirs(item: CatalogItemRead, fact: str) -> frozenset[str]:
+    """The values of the lists that a product shows, in its attributes or its title."""
+    said = dict(item.attributes).get(fact)
+    if fact == "gsm":
+        weights = {gsm_number(value) for value in (said, *title_values(item).get(fact, ()))}
+        return frozenset(str(weight) for weight in weights if weight is not None)
+    if fact == "neck":
+        necks = {canonical("neckline", said), *title_values(item).get(fact, ())}
+        return frozenset(neck for neck in necks if neck is not None)
+    value = (
+        canonical("color", said) or title_colour(item.title or "")
+        if fact == "color"
+        else getattr(item_facts(item), fact)
+    )
+    return frozenset() if value is None else frozenset({value})
+
+
+def _same(item: CatalogItemRead, fact: str, value: str, theirs: frozenset[str]) -> bool:
+    said = dict(item.attributes).get(fact)
+    if said is not None and tokens(said) == tokens(value):
+        return True
+    if fact in ("gsm", "neck") and text_says(item.title or "", fact, value):
+        return True
+    return bool(theirs & _meant(fact, value))
+
+
+def _compared(items: Sequence[CatalogItemRead], own: OwnProduct) -> tuple[_Compared, ...]:
+    shows = {shown.name: shown.products for shown in shown_facts(items)}
     out = []
     for fact in FACTS:
         mine = own.facts[fact]
         if mine.state != "told":
             continue
-        same = tuple(item.asin for item in items if _same(item, fact, mine.values[0]))
-        if len(same) * 2 < len(items):
-            out.append(SpecialFact(fact, mine.values[0], same, mine.at))
+        value = mine.values[0]
+        read = {item.asin: _theirs(item, fact) for item in items}
+        same = tuple(item.asin for item in items if _same(item, fact, value, read[item.asin]))
+        unsure = sum(asin not in same and not read[asin] for asin in shows.get(fact, ()))
+        special = SpecialFact(fact, value, same, mine.at)
+        out.append(_Compared(special, bool(_meant(fact, value)), unsure))
     return tuple(out)
 
 
+def special_facts(items: Sequence[CatalogItemRead], own: OwnProduct) -> tuple[SpecialFact, ...]:
+    """The seller's facts that fewer than half of the products show, or may show, with the same
+    value (module docstring)."""
+    return tuple(row.fact for row in _compared(items, own) if row.special(len(items)))
+
+
 def _stand_out(items: Sequence[CatalogItemRead], own: OwnProduct) -> Advice:
-    special = special_facts(items, own)
+    rows = _compared(items, own)
+    special = [row.fact for row in rows if row.special(len(items))]
     everyone = tuple(item.asin for item in items)
     if special:
         said = ", ".join(fact.said for fact in special[:SPECIAL_SHOWN])
         text = f"Stand out with what is real in your product: {said}."
         return Advice("stand_out", text + NO_COPY, everyone)
-    if any(fact.state == "told" for fact in own.facts.values()):
+    if rows and all(row.common(len(items)) for row in rows):
         text = "What you told us is also on many similar products. Add one more real feature."
+    elif rows:
+        text = (
+            "Kuinn cannot tell yet what is special about your product. Add one more real feature."
+        )
     else:
         text = "Tell us what is special about your product."
     return Advice("stand_out", text + NO_COPY, everyone, "product_facts")

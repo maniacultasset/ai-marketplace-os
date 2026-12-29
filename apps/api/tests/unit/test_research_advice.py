@@ -240,14 +240,91 @@ def test_what_few_similar_products_have_is_special() -> None:
     ]
 
 
+def _five(title: str = "Tee for Men", **says: str) -> list[dict[str, Any]]:
+    return [item(n, title, f"Maker{n}", **says) for n in range(1, 6)]
+
+
+SHARES = "60% Cotton, 40% Polyester"
+FIBRES = [{"fibre": "Cotton", "percent": 95}, {"fibre": "Elastane", "percent": 5}]
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        # the title alone says it
+        (_five("Men Round Neck T-Shirt"), {"neckline": "Round Neck"}),
+        (_five("Men Tee 240 GSM"), {"gsm": 240}),
+        (_five("Men Tee, GSM: 240"), {"gsm": 240}),
+        # the same text, in words the lists cannot read
+        (_five(fabric=SHARES), {"fabric_type": SHARES}),
+        (_five(fabric="95% cotton / 5% elastane"), {"fiber_composition": FIBRES}),
+        (_five(fit="Boxy Fit", pattern="Graphic Print"), {"fit": "Boxy Fit"}),
+        (_five(fit="Boxy Fit", pattern="Graphic Print"), {"pattern": "graphic print"}),
+        (_five("Slim Fit Tee", fit="Regular Fit"), {"fit": "Regular Fit"}),
+        (_five(color="Black, White"), {"color": "Black, White"}),
+    ],
+)
+def test_what_every_similar_product_has_too_is_not_special(
+    rows: list[dict[str, Any]], says: dict[str, Any]
+) -> None:
+    own = own_product(product_facts(**says), saved_at=NOW, applies=SHIRT)
+    assert special_facts(found_items(rows), own) == ()
+    (line,) = _advice(rows, **says)["stand_out"]
+    assert line.text.startswith("What you told us is also on many similar products.")
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (_five("Boxy Tee"), {"fit": "Boxy Fit"}),  # ours is in no list: it cannot be compared
+        (_five(fabric="Cotton"), {"fabric_type": SHARES}),
+        (_five(fabric="95% Cotton, 5% Elastane"), {"fabric_type": "Cotton"}),  # theirs is a mix
+        (_five(neck="Ribbed collar"), {"neckline": "Round Neck"}),
+        (_five(gsm="180-240"), {"gsm": 240}),
+        (_five("Black and White Tee"), {"color": "Black"}),
+    ],
+)
+def test_what_cannot_be_compared_is_not_called_special_or_common(
+    rows: list[dict[str, Any]], says: dict[str, Any]
+) -> None:
+    own = own_product(product_facts(**says), saved_at=NOW, applies=SHIRT)
+    assert special_facts(found_items(rows), own) == ()
+    (line,) = _advice(rows, **says)["stand_out"]
+    assert line.text == (
+        "Kuinn cannot tell yet what is special about your product. Add one more real feature."
+        " Do not copy the text or the photos of other sellers."
+    )
+    assert line.action == "product_facts"
+
+
+def test_a_fact_that_few_titles_say_is_special_and_names_them() -> None:
+    rows = [
+        item(1, "Round Neck Tee 240 GSM", "Oak"),
+        item(2, "Tee 240 GSM", "Elm", neck="Round Neck"),
+        item(3, "V Neck Tee 180 GSM", "Ash"),
+        item(4, "V Neck Tee", "Fir", gsm="180"),
+        item(5, "V Neck Tee", "Yew"),
+    ]
+    own = own_product(product_facts(gsm=240, neckline="Round Neck"), saved_at=NOW, applies=SHIRT)
+    assert [(s.name, s.products) for s in special_facts(found_items(rows), own)] == [
+        ("gsm", ASINS[:2]),
+        ("neck", ASINS[:2]),
+    ]
+
+
 def test_the_sentence_names_three_facts_at_most_and_always_fits() -> None:
-    long: dict[str, Any] = {
-        key: f"{key} " + "x" * 190 for key in ("fit", "fabric_type", "pattern", "color")
+    known = {
+        "fit": "Slim",
+        "sleeve_length": "Sleeveless",
+        "pattern": "Floral",
+        "neckline": "V-Neck",
+        "color": "Black",
     }
-    long |= {"gsm": 240, "neckline": "y" * 200}
+    long: dict[str, Any] = {key: f"{value}, " + "x" * 180 for key, value in known.items()}
+    long |= {"gsm": 240}
     (line,) = _advice(**long)["stand_out"]
     assert len(line.text) < SENTENCE_MAX
-    assert "240 GSM" not in line.text and "fit fit x" in line.text  # the first three, in order
+    assert "240 GSM" not in line.text and "fit Slim, x" in line.text  # the first three, in order
 
 
 @pytest.mark.parametrize(
