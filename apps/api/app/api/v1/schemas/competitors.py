@@ -22,6 +22,8 @@
   repeat an ASIN and never hold `own.asin` or `anchor_asin` (the anchor is the seller's own item).
 - `CompetitorsOut {listing_id, comparables?, cannot_measure[], last_refresh?}`: the listing's
   latest set, or null before the first refresh.
+- `ProductResearchOut {product_id, comparables?, cannot_measure[], last_refresh?}` (3.1.0): the same
+  for a product, with no listing needed. A size or colour answers with its style's research.
 - `CompetitorRefreshOut {job_id, status, stopped?, finished_at?}`: the listing's newest refresh, so
   a client never calls a stopped or cancelled one finished.
 
@@ -58,6 +60,7 @@ __all__ = [
     "PricePositionOut",
     "PriceRangeOut",
     "PricingState",
+    "ProductResearchOut",
 ]
 
 MAX_COMPARABLES: Final = 10
@@ -284,5 +287,39 @@ class CompetitorsOut(_Out):
             "The newest refresh of this listing; null when there was none. After a `cancelled`, "
             "`failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still "
             "the earlier set."
+        ),
+    )
+
+
+class ProductResearchOut(_Out):
+    product_id: UUID = Field(
+        description=(
+            "The product this research is about. For a size or a colour it is its style: a family "
+            "has one research."
+        )
+    )
+    comparables: ComparableSetOut | None = Field(
+        default=None,
+        description=(
+            "The newest research; null before the first one. `anchor_asin` and `own` are always "
+            "null. An empty `items` means that Amazon showed no similar product for the words in "
+            "`query`, unless `partial` is true or its `cannot_measure` has "
+            "`marketplace_unsupported` or `marketplace_access_pending`: then the search could not "
+            "be done."
+        ),
+    )
+    cannot_measure: Reasons = Field(
+        default_factory=list,
+        description=(
+            "Why a new research cannot start now. `product_type`: the product has no category, or "
+            "one that Kuinn cannot match to an Amazon type yet. Choose a category on the product."
+        ),
+    )
+    last_refresh: CompetitorRefreshOut | None = Field(
+        default=None,
+        description=(
+            "The newest refresh of this product; null when there was none. After a `cancelled`, "
+            "`failed` or `dead_letter` refresh, or one with `stopped` set, `comparables` is still "
+            "the earlier research."
         ),
     )

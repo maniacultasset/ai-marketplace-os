@@ -253,6 +253,15 @@ class ProductRepository(TenantScopedRepository[Product]):
         )
         return builtins.list((await self.db.execute(stmt)).scalars())
 
+    async def live_children(self, style_id: uuid.UUID) -> builtins.list[Product]:
+        """The live children of `style_id`, in id order."""
+        stmt = (
+            self._select()
+            .where(Product.parent_product_id == style_id, Product.deleted_at.is_(None))
+            .order_by(Product.id)
+        )
+        return builtins.list((await self.db.execute(stmt)).scalars())
+
     async def child_sizes(self, style_id: uuid.UUID) -> builtins.list[str]:
         """The `variant_attributes.size` of each live child of `style_id` that has one, in id
         order (the photo views' size chart check)."""

@@ -127,9 +127,10 @@ SCAN_LOCK_PREFIX: Final = "scan:"
 CATALOG_IMPORT_ENTITY: Final = "catalog_import"
 CATALOG_IMPORT_LOCK: Final = "catalog_import"
 # V2 (v2-6 W3CA-25; PLAN D6): a competitor refresh is a `bulk_import` job about a
-# `competitor_refresh` (entity = the listing). Every one runs under one platform-wide lock, so at
-# most one competitor refresh reads Amazon's catalog and pricing at a time across all tenants; a
-# waiting one holds no worker slot. The body's own time budget bounds how long one holds it.
+# `competitor_refresh` (entity = the listing, or the product when it needs none, V2 Week 2 T15).
+# Every one runs under one platform-wide lock, so at most one competitor refresh reads Amazon's
+# catalog and pricing at a time across all tenants; a waiting one holds no worker slot. The body's
+# own time budget bounds how long one holds it.
 COMPETITOR_REFRESH_ENTITY: Final = "competitor_refresh"
 MARKET_READ_LOCK: Final = "market_read"
 TENANT_LOCKED_ENTITIES: Final = frozenset(

@@ -133,10 +133,26 @@ under this heading.
   - **Public API.** A source is the new `FactSourceOut`: `source` and `at`. `source` is a documented text, not a closed
     list: `amazon_catalog`, `amazon_price`, `amazon_listing` (the seller's own live offer on Amazon) or `kuinn` (the value
     saved on the product in Kuinn). Show an unknown one with a neutral text. `kuinn` does not mean that a person typed it.
-  - **Behaviour.** This step only adds the fields: `GET /competitors/listings/{listing_id}` answers them with `null` until
-    the steps that fill them (T14, T15). `null` means not known, never a guess.
-  - **Behaviour.** A stored research can belong to a product with no listing (`0054_v2_product_research`). No operation
-    reads or starts one yet.
+  - **Behaviour (T14).** `GET /competitors/listings/{listing_id}` fills them. A research stored before this release does not
+    know where its own price came from: there `price_source` of `own` and `own_source` are `null`. `null` means not known,
+    never a guess. `at` is the end of the read, or the time the price was saved in Kuinn. A price saved before Kuinn kept
+    that time shows the time of the last change of the product.
+  - **Behaviour.** A stored research can belong to a product with no listing (`0054_v2_product_research`).
+- Similar products of a product with no listing (T15).
+  - **Public API.** New `GET /competitors/products/{product_id}` (every role) answers the new `ProductResearchOut`:
+    `product_id`, `comparables`, `cannot_measure` and `last_refresh`, as `CompetitorsOut` for a listing. `product_id` is
+    the style when a size or a colour was asked for. In `comparables`, `anchor_asin` and `own` are always `null`.
+  - **Public API.** New `POST /competitors/products/{product_id}/refresh` with an `Idempotency-Key`, for an operator or an
+    owner: 202 with the job, or the job that already waits or runs. The waits and limits are those of a listing (429 with
+    `Retry-After`).
+  - **Public API.** What stops it, before any job: `404` an unknown or deleted product. `422` at `category`:
+    `VALIDATION_FAILED` when the product has no category, `CATEGORY_NOT_MAPPED` when the category has no Amazon type yet.
+    `409 AUTH_EXPIRED` when no Amazon account can be read: `message` says what to do, and `details.loc` is
+    `marketplace_account`, then `not_connected` or `reconnect`. `501` while competitors are off for the brand.
+  - **FE notice.** "Nothing found" is an empty `items`, with `partial` false and neither `marketplace_unsupported` nor
+    `marketplace_access_pending` in the `cannot_measure` of `comparables` (with one of these the search could not be done).
+    Show the words in `query`. A top `cannot_measure` with `product_type` says before a press that the product needs a
+    category.
 
 ## 3.0.0 (2026-12-27)
 

@@ -250,6 +250,9 @@ FROZEN: tuple[tuple[str, str, str], ...] = (
     # W3CA-29 (164 + 2): competitors
     ("competitors_listing_get", "GET", "/competitors/listings/{listing_id}"),
     ("competitors_listing_refresh", "POST", "/competitors/listings/{listing_id}/refresh"),
+    # V2 week 2 T15 (175 + 2): the same for a product with no listing
+    ("competitors_product_get", "GET", "/competitors/products/{product_id}"),
+    ("competitors_product_refresh", "POST", "/competitors/products/{product_id}/refresh"),
     # W4-P1 (166 + 3): profit (v2-6), 501 stubs until W4-P3
     ("profit_calculate", "POST", "/profit/calculate"),
     ("profit_fee_tables_list", "GET", "/profit/fee-tables"),
@@ -398,6 +401,7 @@ D9_IDEMPOTENT = {
     "catalog_photo_check_create",  # 3.1.0
     "catalog_category_requests_create",  # W3C-38
     "competitors_listing_refresh",  # W3CA-29
+    "competitors_product_refresh",  # V2 week 2 T15
     "skus_suggest",  # client feedback 11 Nov
     "images_photo_match_keep",  # V1.1
     "image_candidates_accept",  # SI7
@@ -626,7 +630,8 @@ def test_operation_count() -> None:
     # W3CA-29 adds the competitor read and refresh; W4-P1 the 3 profit stubs
     # v2-2 (bulk report from any device) adds the brand's imports
     # V2 week 2 T66 adds the two answers to a difference
-    assert len(OPS) == 177
+    # V2 week 2 T15 adds the similar products of a product: the read and the refresh
+    assert len(OPS) == 179
 
 
 def test_error_codes_per_d2() -> None:
@@ -746,6 +751,7 @@ def test_error_codes_per_d2() -> None:
         "listing_health_catalog_imports_create": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),
         # W3CA-29: no active Amazon account
         "competitors_listing_refresh": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),
+        "competitors_product_refresh": (E.IDEMPOTENCY_KEY_REUSED, E.AUTH_EXPIRED),  # T15
         # v2-5 W2-B: a newer different read of the SKU, or the SKU on another product
         "listing_health_snapshots_adopt": (
             E.IDEMPOTENCY_KEY_REUSED,
@@ -874,6 +880,8 @@ def test_error_codes_per_d2() -> None:
                 "listing_health_fixes_create": (E.BATCH_TOO_LARGE,),  # v2-5 W2-C: over 200 items
                 # v2-5 W2-B: no single mapped category for the read's product type
                 "listing_health_snapshots_adopt": (E.CATEGORY_NOT_MAPPED,),
+                # V2 week 2 T15: a category with no Amazon type
+                "competitors_product_refresh": (E.CATEGORY_NOT_MAPPED,),
                 # V1.1: a variant; a colour style or a standalone holding a barcode
                 "products_size_run_create": (E.FACT_LEVEL_INVALID, E.VARIATION_INVALID),
                 "imports_sheet_read": (E.IMPORT_FAILED,),  # v2-2: the reader's file report

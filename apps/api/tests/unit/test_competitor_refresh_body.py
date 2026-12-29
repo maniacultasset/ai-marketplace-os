@@ -24,6 +24,7 @@ from app.adapters.base import (
 from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.market import CatalogItemRead, MarketAmount, MarketRead, PriceRead
 from app.api.v1.schemas.competitors import ComparableSetOut
+from app.services.market_data.own_price import OwnPrice
 from app.services.market_data.title_facts import TitleFacts
 from app.workers import market_data as job
 from app.workers.market_readers import (
@@ -40,6 +41,7 @@ from mkos_schemas.marketplace_config import CapabilityRow
 ANCHOR = "B0ANCHOR01"
 NODE = "1968255031"
 INR = "INR"
+OFFER_AT = datetime(2026, 12, 18, 4, 30, tzinfo=UTC)
 
 
 def matrix() -> CapabilityMatrix:
@@ -131,7 +133,7 @@ def plan(**over: Any) -> job.Plan:
         "anchor_asin": ANCHOR,
         "own_asins": (ANCHOR,),
         "own_brand": "Acme",
-        "own_price": MarketAmount("450.00", INR),
+        "own_price": OwnPrice(MarketAmount("450.00", INR), "amazon_listing", OFFER_AT),
         "currency": INR,
         "title": "Linen shirt for men",
         "search_terms": ("linen", "shirt"),
@@ -630,3 +632,72 @@ def test_a_stored_item_holds_only_the_keys_an_older_image_reads() -> None:
     own = job._item(item(ANCHOR), None, own=MarketAmount("450.00", INR), is_own=True)
     assert stored["price"] and own["price"]
     assert set(stored) <= known and set(own) <= known
+
+
+# ---- where the own price came from (T14) ----
+
+KEYS_3_0_0 = {
+    "asin", "title", "brand", "product_type", "sales_rank", "browse_node", "price", "attributes",
+    "cannot_measure",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("source", ["amazon_listing", "kuinn"])
+async def test_the_row_keeps_where_the_own_price_came_from(source: str) -> None:
+    p = plan(own_price=OwnPrice(MarketAmount("450.00", INR), source, OFFER_AT))
+    row = job._row(ctx(), p, await gather(Reader(), p))
+    assert row.own_price == {
+        "amount": "450.00",
+        "currency": INR,
+        "source": source,
+        "at": "2026-12-18T04:30:00+00:00",
+    }
+    # beside the items, never inside: an older image refuses an unknown key there
+    assert row.own is not None and set(row.own) <= KEYS_3_0_0
+    assert all(set(i) <= KEYS_3_0_0 for i in row.items)
+
+
+async def test_the_own_price_is_kept_with_no_own_item_and_with_none_it_is_null() -> None:
+    draft = plan(anchor_asin=None, own_asins=(), template_type="SHIRT")
+    row = job._row(ctx(), draft, await gather(Reader(), draft))
+    assert row.own is None and (row.own_price or {})["source"] == "amazon_listing"
+    gone = job._row(ctx(), plan(), None)  # the anchor is gone
+    assert (gone.own_price or {})["amount"] == "450.00"
+    bare = plan(own_price=None)
+    assert job._row(ctx(), bare, await gather(Reader(), bare)).own_price is None
+
+
+# ---- a product with no listing (T15) ----
+
+
+async def test_a_product_reads_one_search_and_one_price_call_and_stores_its_own_row() -> None:
+    product = uuid.uuid4()
+    p = plan(
+        listing_id=None,
+        product_id=product,
+        anchor_asin=None,
+        own_asins=(),
+        search_terms=(),
+        fact_terms=("men oversized cotton t-shirts", "men black t-shirts"),
+        template_type="SHIRT",
+        own_price=OwnPrice(MarketAmount("699.00", INR), "kuinn", OFFER_AT),
+    )
+    few = MarketRead(tuple(item(a, i + 1) for i, a in enumerate(asins(3))))
+    reader = Reader(searches=[few])
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert reader.calls == [("search", None), ("pricing", tuple(asins(3)))]
+    assert row.product_id == product and row.listing_id is None
+    assert row.own is None and row.anchor_asin is None and row.anchor_sku == "SKU-1"
+    assert row.query == ["men oversized cotton t-shirts", "men black t-shirts"]
+    assert (row.own_price or {})["source"] == "kuinn"
+    as_out(row)
+
+
+async def test_nothing_found_costs_one_call_and_stores_an_empty_set() -> None:
+    p = plan(
+        listing_id=None, product_id=uuid.uuid4(), anchor_asin=None, own_asins=(), template_type="X"
+    )
+    reader = Reader(searches=[MarketRead(())])
+    row = job._row(ctx(), p, await gather(reader, p))
+    assert [k for k, _ in reader.calls] == ["search"]
+    assert row.items == [] and "product_type" not in row.cannot_measure and row.query

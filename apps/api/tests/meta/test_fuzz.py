@@ -159,7 +159,14 @@ V2_SWITCH_OPS: dict[str, frozenset[str]] = {
     "CATEGORY_REQUESTS_ENABLED": frozenset({"catalog_category_requests_create"}),
     "AI_SPEND_VIEW_ENABLED": frozenset({"analytics_ai_spend"}),
     "LISTING_HEALTH_FIXES_ENABLED": frozenset(),
-    "COMPETITORS_ENABLED": frozenset({"competitors_listing_get", "competitors_listing_refresh"}),
+    "COMPETITORS_ENABLED": frozenset(
+        {
+            "competitors_listing_get",
+            "competitors_listing_refresh",
+            "competitors_product_get",  # V2 week 2 T15
+            "competitors_product_refresh",
+        }
+    ),
     "PROFIT_ENABLED": frozenset({"profit_calculate", "profit_fee_tables_list"}),
 }
 # These act only while LISTING_HEALTH_ENABLED is on too (the AND rule, V2-RELEASE.md S4).

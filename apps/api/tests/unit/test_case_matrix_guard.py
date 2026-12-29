@@ -225,6 +225,8 @@ IMPLEMENTED: frozenset[str] = frozenset(
         "catalog_category_requests_create",  # W3C-38
         "competitors_listing_get",  # W3CA-29
         "competitors_listing_refresh",  # W3CA-29
+        "competitors_product_get",  # V2 week 2 T15
+        "competitors_product_refresh",  # V2 week 2 T15
         "profit_calculate",  # W4-P3 (tier A)
         "profit_fee_tables_list",  # W4-P3 (tier A)
     }

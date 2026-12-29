@@ -104,6 +104,8 @@ GATED: frozenset[str] = frozenset(
         # W3CA-29 competitors (v2-6): COMPETITORS_ENABLED and the health switch
         "competitors_listing_get",
         "competitors_listing_refresh",
+        "competitors_product_get",  # V2 week 2 T15
+        "competitors_product_refresh",
         # W4-P3 profit (v2-6): PROFIT_ENABLED alone (the update is still a stub)
         "profit_calculate",
         "profit_fee_tables_list",
