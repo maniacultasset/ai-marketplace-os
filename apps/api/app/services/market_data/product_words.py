@@ -31,6 +31,8 @@ __all__ = [
     "GENDER",
     "KIND",
     "LOOSE",
+    "NEGATIONS",
+    "PHRASES",
     "Meaning",
     "is_product_word",
     "phrases",
