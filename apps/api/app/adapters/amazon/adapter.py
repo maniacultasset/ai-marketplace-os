@@ -92,7 +92,7 @@ from app.adapters.amazon.market import (
     parse_keyword_results,
 )
 from app.adapters.amazon.precheck import PrecheckResult
-from app.adapters.amazon.snapshot import normalise_item
+from app.adapters.amazon.snapshot import judged, judged_severity, normalise_item
 from app.adapters.base import (
     MARKET_ACCESS_PENDING,
     PRICE_PATHS,
@@ -768,6 +768,7 @@ class AmazonAdapter(MarketplaceAdapter):
             _, summary, states, attributes, issues = _read_listing(response.json)
         except _UnreadableReplyError:
             raise _unavailable("Amazon returned a listing it could not read.") from None
+        issues = [judged(i) for i in issues]  # an exempt error neither refuses nor asks
         index = _read_index(attributes)
         paths = sorted({p for name in attributes for p in index.get(name, ()) if p != "variants"})
         open_errors = [
@@ -855,7 +856,7 @@ class AmazonAdapter(MarketplaceAdapter):
                 RawIssue(
                     code=issue.get("code"),
                     message=issue.get("message") or "",
-                    severity=issue.get("severity"),
+                    severity=judged_severity(issue.get("severity"), issue.get("exemption")),
                     categories=tuple(issue.get("categories") or ()),
                     field=paths[0] if paths else None,
                 )

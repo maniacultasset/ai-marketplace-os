@@ -81,6 +81,9 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   Kuinn: the text of that attribute is another one (null: the attribute is gone) until the next
   write of it. An item that is not stored stays unknown. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
+  `expiry_date` beside it adds `expiryDate`. AMAZON: the three statuses, and a date that is not
+  required (getListingsItem reference, `IssueExemption`). GUESS: the status Amazon shows once that
+  date is past.
   `spapi_get {sku: buyable_only}` answers `[BUYABLE]` with no `DISCOVERABLE`. The reset by prefix
   clears both knobs.
 - v2-1 T12 (rest): `GET /listings/2021-08-01/items/{seller}` (searchListingsItems) needs
@@ -755,7 +758,7 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     if isinstance(enforcements, dict):
         state.spapi_enforcement.update(
             {
-                str(k): {key: str(v[key]) for key in ("action", "exemption") if key in v}
+                str(k): {key: str(v[key]) for key in ENFORCEMENT_KEYS if key in v}
                 for k, v in enforcements.items()
                 if isinstance(v, dict) and isinstance(v.get("action"), str)
             }
@@ -1296,11 +1299,16 @@ def _spapi_get(state: FakeState, key: tuple[str, str], *, offers: bool = False, 
     return JSONResponse(reply)
 
 
+ENFORCEMENT_KEYS = ("action", "exemption", "expiry_date")
+
+
 def _enforcement_issue(spec: Mapping[str, str]) -> dict[str, Any]:
     """v2-1 T12: an issue carrying an Amazon enforcement (search or listing suppression)."""
     enforcements: dict[str, Any] = {"actions": [{"action": spec["action"]}]}
     if "exemption" in spec:
         enforcements["exemption"] = {"status": spec["exemption"]}
+        if "expiry_date" in spec:
+            enforcements["exemption"]["expiryDate"] = spec["expiry_date"]
     return {
         "code": "18027",
         "message": "This listing is suppressed.",

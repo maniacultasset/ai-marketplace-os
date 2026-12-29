@@ -7,7 +7,8 @@
 - Summary: the first one for this marketplace; `statuses` keeps BUYABLE and DISCOVERABLE only.
 - Suppressed (D4, in this order): an issue enforcing `SEARCH_SUPPRESSED`, then one enforcing
   `LISTING_SUPPRESSED`, then BUYABLE without DISCOVERABLE. An `EXEMPT` or
-  `EXEMPT_UNTIL_EXPIRY_DATE` exemption cancels an enforcement. Not buyable alone (out of stock)
+  `EXEMPT_UNTIL_EXPIRY_DATE` exemption cancels an enforcement; one whose date is past is
+  `NOT_EXEMPT`. Not buyable alone (out of stock)
   is not suppression.
 - Issues: at most 100, each `{code, severity, categories, attributeNames, enforcement_actions,
   exemption, message}`, the message scrubbed of this session's tokens and cut to 1,000 chars.
@@ -33,6 +34,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any, Final
@@ -91,7 +93,8 @@ FACT_GROUPS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
 )
 """V2 week 2 T51: the facts a listing must not lose, each with every attribute that can carry it."""
 COUNTED_FACTS: Final = frozenset({"other_images"})
-EXEMPTIONS: Final = frozenset({"EXEMPT", "EXEMPT_UNTIL_EXPIRY_DATE"})
+EXEMPT_UNTIL: Final = "EXEMPT_UNTIL_EXPIRY_DATE"
+EXEMPTIONS: Final = frozenset({"EXEMPT", EXEMPT_UNTIL})
 OFFER_TYPE_B2C: Final = "B2C"
 # T43: the stock is stored as one entry of `offers` (no column of its own). It is in no digest and
 # no write rule, so a stock change alone is never a content change.
@@ -295,8 +298,39 @@ def _enforcement(issue: Mapping[str, Any]) -> tuple[list[str], str | None]:
         if isinstance(a, Mapping) and isinstance(a.get("action"), str)
     ]
     exemption = enforcements.get("exemption")
-    status = exemption.get("status") if isinstance(exemption, Mapping) else None
-    return actions, _text(status) if isinstance(status, str) else None
+    if not isinstance(exemption, Mapping) or not isinstance(exemption.get("status"), str):
+        return actions, None
+    status = _text(exemption["status"])
+    if status == EXEMPT_UNTIL and _over(exemption.get("expiryDate")):
+        return actions, "NOT_EXEMPT"
+    return actions, status
+
+
+def _over(value: Any) -> bool:
+    """Is this expiry date past? From then on Amazon enforces the actions. A missing date, or one
+    that cannot be read, is not: then the status alone counts."""
+    if not isinstance(value, str):
+        return False
+    try:
+        day = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return (day if day.tzinfo else day.replace(tzinfo=UTC)) <= datetime.now(UTC)
+
+
+def judged_severity(severity: Any, exemption: str | None) -> Any:
+    """How Kuinn judges an issue: an ERROR Amazon exempts the listing from is advice, a WARNING
+    ("exempted from the listed enforcement actions", getListingsItem reference, `IssueExemption`).
+    Any other severity is as Amazon gave it."""
+    error = isinstance(severity, str) and severity.upper() == "ERROR"
+    return "WARNING" if error and exemption in EXEMPTIONS else severity
+
+
+def judged(issue: Any) -> Any:
+    """A reply's issue with its `judged_severity`."""
+    if not isinstance(issue, Mapping):
+        return issue
+    return {**issue, "severity": judged_severity(issue.get("severity"), _enforcement(issue)[1])}
 
 
 def _signal(issues: Sequence[Mapping[str, Any]], statuses: tuple[str, ...]) -> SuppressedSignal | None:  # fmt: skip
