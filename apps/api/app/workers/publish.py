@@ -1293,6 +1293,7 @@ async def _call(
         # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
+    attempt_ctx = dataclasses.replace(attempt_ctx, create=operation == "create")
     unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item)
     if unsent is not None:
         attempt_ctx = dataclasses.replace(attempt_ctx, unsent=tuple(unsent.values()))
@@ -1409,6 +1410,7 @@ async def _resolve_open(
             raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, unsure)
         if found:
             attempt_ctx = _ctx_for(ctx, prep, row.id, item, per_sku, fence_job=own)
+            attempt_ctx = dataclasses.replace(attempt_ctx, create=True)
             decision = Decision(
                 outcome="accepted",
                 job_status="succeeded",

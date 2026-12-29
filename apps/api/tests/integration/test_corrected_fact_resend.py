@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
+from app.workers.errors import RetryLater
 
 from . import failure_support
 from .conftest import LOCAL_HOSTS
@@ -186,6 +187,14 @@ async def test_a_corrected_value_goes_out_after_a_teammates_approval(
     assert _writer_jobs(amz, made) == ai_before  # no writer and no new score
 
 
+def _open_errors(amz: AmzWorld, made: Made) -> list[tuple[Any, ...]]:
+    return amz.pub.rows(
+        "SELECT field_path, error_code FROM listing_issues "
+        "WHERE listing_id = %s AND severity = 'error' AND status = 'open'",
+        [made.listing_id],
+    )
+
+
 BARCODE = ["externally_assigned_product_identifier"]
 EAN: dict[str, Any] = {"product_identifier": {"type": "ean", "value": "8901234567890"}}
 EXEMPT: dict[str, Any] = {"product_identifier": None, "identifier_exemption": True}
@@ -233,6 +242,7 @@ async def test_a_corrected_barcode_goes_out_after_a_teammates_approval(
     await _send(api, amz, fixed)
     assert amz.writes() == 2
     assert amz.pub.listing(made.listing_id)["status"] == "published"
+    assert _open_errors(amz, made) == []  # Amazon took the barcode: its refusal is over
     sent = _sent(amz)
     if patch is EXEMPT:
         assert BARCODE[0] not in sent
@@ -240,6 +250,25 @@ async def test_a_corrected_barcode_goes_out_after_a_teammates_approval(
     else:
         assert sent[BARCODE[0]][0]["value"] == "8901234567890"
     assert _writer_jobs(amz, made) == ai_before
+
+
+async def test_a_corrected_barcode_found_after_a_lost_answer_ends_its_refusal(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The create with the new barcode is stored, its answer never comes, and the next run finds
+    the item there."""
+    made = await _refused(api, amz, monkeypatch, "100980", BARCODE)
+    fixed = await _correct(api, amz, made, **EAN)
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    amz.state.spapi_drop_after_write.add(_sku(amz.pub, made))
+    sent = await publish_one(api, amz.pub, fixed)
+    with pytest.raises(RetryLater):
+        await run_job(uuid.UUID(sent["job_id"]))
+    assert _open_errors(amz, made) != []
+    await run_job(uuid.UUID(sent["job_id"]))
+    assert amz.writes() == 2
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
+    assert _open_errors(amz, made) == []
 
 
 async def test_a_barcode_changed_after_amazon_took_the_listing_makes_no_version(
@@ -309,6 +338,7 @@ async def test_a_barcode_of_one_size_is_corrected_on_the_size_or_exempted_on_the
     assert (await _approve(api, amz, fixed))["http_status"] == 200
     await _send(api, amz, fixed)
     assert amz.pub.listing(made.listing_id)["status"] == "published"
+    assert _open_errors(amz, made) == []
 
 
 async def test_the_one_who_corrected_it_cannot_approve_it(

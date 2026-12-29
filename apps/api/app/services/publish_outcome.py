@@ -61,7 +61,8 @@ log = get_logger(__name__)
 
 FIRST_POLL: Final = timedelta(minutes=2)
 ENDED: Final = frozenset({"failed", "dead_letter", "cancelled"})
-UNSENT_KEYS_LIKE: Final = f"%facts.identifier|{ErrorCode.SUBMISSION_NOT_APPLIED.value}|%"
+BARCODE_PATH: Final = "facts.identifier"
+UNSENT_KEYS_LIKE: Final = f"%{BARCODE_PATH}|{ErrorCode.SUBMISSION_NOT_APPLIED.value}|%"
 AGGREGATE_ORDER: Final = ("processing", "pending_review", "rejected", "inactive")
 _TASKS: Final[Mapping[str, tuple[str, str, str]]] = {
     "marketplace_error_review": (
@@ -102,6 +103,8 @@ class AttemptCtx:
     """SI11 (T10): repairs whose seller value changed since; retired `source_changed` here."""
     unsent: tuple[ErrorItem, ...] | None = None
     """The barcode changes an accepted update did not carry, as warnings; None: not looked at."""
+    create: bool = False
+    """The whole item goes out new, so its acceptance is an answer about the barcode too."""
 
 
 def _aggregate(states: Sequence[str]) -> str:
@@ -205,8 +208,11 @@ async def _open_task(
 
 def _scope(ctx: AttemptCtx, decision: Decision) -> list[str]:
     """The fields this attempt answered for: the sent paths, the listing-level answer, and any
-    field the report names (a whole-call failure is reported on `listing`)."""
+    field the report names (a whole-call failure is reported on `listing`). An update never
+    carries a barcode, so only an accepted create ends an earlier refusal of it."""
     named = {e.field for e in (decision.report.errors if decision.report else [])}
+    if ctx.create and decision.outcome == "accepted":
+        named.add(BARCODE_PATH)
     return sorted({*ctx.sent_paths, "listing", *named})
 
 
