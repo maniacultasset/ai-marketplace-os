@@ -66,7 +66,16 @@ from app.services.market_data.title_facts import (
 )
 from app.services.photo_facts import canonical, fold
 
-__all__ = ["brand_key", "closest", "family_key", "item_facts", "own_facts", "rank_order"]
+__all__ = [
+    "brand_key",
+    "closest",
+    "family_key",
+    "gsm_number",
+    "item_facts",
+    "own_facts",
+    "plain_fabric",
+    "rank_order",
+]
 
 UNISEX: Final = "unisex"
 CHILDREN: Final = frozenset({"boys", "girls", "baby"})
@@ -118,7 +127,7 @@ _EDGES: Final = " ,;:|/"
 # ---- the seller's own facts ----
 
 
-def _fabric(value: object) -> str | None:
+def plain_fabric(value: object) -> str | None:
     said = plain_words(value)  # its shares are cut, and a very long value is left out
     if said is None or not isinstance(value, str):
         return None
@@ -129,7 +138,7 @@ def _fabric(value: object) -> str | None:
     return fabric
 
 
-def _gsm(value: object) -> int | None:
+def gsm_number(value: object) -> int | None:
     """A fabric weight as a whole number (`220`, `"220 GSM"`), or None: a range is not one."""
     if isinstance(value, str):
         said = re.fullmatch(r"(\d{1,4})(?:\.0+)?(?: ?gsm)?", " ".join(value.casefold().split()))
@@ -151,10 +160,10 @@ def own_facts(facts: ProductFacts | None) -> TitleFacts:
     return TitleFacts(
         gender=gender if gender in GENDER_WORDS.values() else GENDER_WORDS.get(gender or ""),
         fit=canonical("fit", said_attribute(facts, "fit")),
-        fabric=_fabric(said_attribute(facts, "fabric_type")),
+        fabric=plain_fabric(said_attribute(facts, "fabric_type")),
         sleeve=canonical("sleeve_length", said_attribute(facts, "sleeve_length")),
         pattern=canonical("pattern", said_attribute(facts, "pattern")),
-        gsm=_gsm(said_attribute(facts, "gsm")),
+        gsm=gsm_number(said_attribute(facts, "gsm")),
     )
 
 
@@ -181,7 +190,7 @@ def item_facts(item: CatalogItemRead) -> TitleFacts:
 
     cloth = says.get("fabric")
     whole = cloth is not None and "%" not in "".join(cloth.split()).replace("100%", "")
-    fabric = _fabric(cloth) or (words("fabric").fabric if whole else None)
+    fabric = plain_fabric(cloth) or (words("fabric").fabric if whole else None)
     return TitleFacts(
         gender=titled.gender,
         fit=_agreed(titled.fit, canonical("fit", says.get("fit")) or words("fit").fit),
@@ -193,7 +202,7 @@ def item_facts(item: CatalogItemRead) -> TitleFacts:
         pattern=_agreed(
             titled.pattern, canonical("pattern", says.get("pattern")) or words("pattern").pattern
         ),
-        gsm=_gsm(says.get("gsm")),
+        gsm=gsm_number(says.get("gsm")),
     )
 
 
