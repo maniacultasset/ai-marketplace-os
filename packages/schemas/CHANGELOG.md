@@ -135,6 +135,15 @@ under this heading.
     `marketplace_access_pending` in the `cannot_measure` of `comparables` (with one of these the search could not be done).
     Show the words in `query`. A top `cannot_measure` with `product_type` says before a press that the product needs a
     category.
+- What Amazon's catalog says of each similar product (T20, T27). No new field.
+  - **Behaviour.** `attributes` of a `ComparableItem` in `items` was always empty and is now filled in a research made
+    after this release. The names, each at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric
+    weight, a number), `neck`, `color` and `image_count` (how many pictures, without the swatch). The value is always
+    text. `own` has none, and neither does an item of an older research.
+  - **Behaviour.** The same facts now help to choose the similar products: a product for another gender is left out also
+    when only its attributes say so, and more shared facts come first.
+  - **FE notice.** A missing name is not known: do not show it as 0 or as different. Leave an unknown name out. There is
+    no link to a picture: another seller's picture is never shown.
 
 ## 3.0.0 (2026-12-27)
 

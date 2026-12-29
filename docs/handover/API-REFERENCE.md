@@ -16257,7 +16257,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.id` | string (uuid) | yes |  |  |
 | `comparables.items` | array of ComparableItem | no |  | max items 10 |
 | `comparables.items[].asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
-| `comparables.items[].attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.items[].attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
 | `comparables.items[].attributes[].name` | string | yes |  | min length 1; max length 100 |
 | `comparables.items[].attributes[].value` | string | yes |  | min length 1; max length 200 |
 | `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
@@ -16277,7 +16277,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
 | `comparables.own` | ComparableItem or null | no |  |  |
 | `comparables.own.asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
-| `comparables.own.attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.own.attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
 | `comparables.own.attributes[].name` | string | yes |  | min length 1; max length 100 |
 | `comparables.own.attributes[].value` | string | yes |  | min length 1; max length 200 |
 | `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
@@ -16597,7 +16597,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.id` | string (uuid) | yes |  |  |
 | `comparables.items` | array of ComparableItem | no |  | max items 10 |
 | `comparables.items[].asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
-| `comparables.items[].attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.items[].attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
 | `comparables.items[].attributes[].name` | string | yes |  | min length 1; max length 100 |
 | `comparables.items[].attributes[].value` | string | yes |  | min length 1; max length 200 |
 | `comparables.items[].brand` | string or null | no |  | min length 1; max length 200 |
@@ -16617,7 +16617,7 @@ Every error status above answers with the [error envelope](#the-error-envelope).
 | `comparables.items[].title` | string | yes |  | min length 1; max length 500 |
 | `comparables.own` | ComparableItem or null | no |  |  |
 | `comparables.own.asin` | string | yes |  | pattern `^[A-Z0-9]{10}$` |
-| `comparables.own.attributes` | array of ComparableAttribute | no |  | max items 20 |
+| `comparables.own.attributes` | array of ComparableAttribute | no | What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out. | max items 20 |
 | `comparables.own.attributes[].name` | string | yes |  | min length 1; max length 100 |
 | `comparables.own.attributes[].value` | string | yes |  | min length 1; max length 200 |
 | `comparables.own.brand` | string or null | no |  | min length 1; max length 200 |
@@ -16687,7 +16687,28 @@ Every error status above answers with the [error envelope](#the-error-envelope).
     "items": [
       {
         "asin": "B0SHIRT001",
-        "attributes": [],
+        "attributes": [
+          {
+            "name": "gender",
+            "value": "men"
+          },
+          {
+            "name": "fit",
+            "value": "Oversized"
+          },
+          {
+            "name": "fabric",
+            "value": "100% Cotton"
+          },
+          {
+            "name": "gsm",
+            "value": "220"
+          },
+          {
+            "name": "image_count",
+            "value": "6"
+          }
+        ],
         "brand": "Other Brand",
         "cannot_measure": [],
         "facts_source": {

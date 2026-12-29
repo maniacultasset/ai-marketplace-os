@@ -5417,7 +5417,10 @@ export interface components {
         ComparableItem: {
             /** Asin */
             asin: string;
-            /** Attributes */
+            /**
+             * Attributes
+             * @description What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, `fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` and `image_count` (how many pictures it has, without the swatch). A missing name is not known: never show it as 0 or as different. Always empty for `own` and in an older research. More names can be added later: leave an unknown one out.
+             */
             attributes?: components["schemas"]["ComparableAttribute"][];
             /** Brand */
             brand?: string | null;
@@ -30531,7 +30534,28 @@ export interface operations {
                      *         "items": [
                      *           {
                      *             "asin": "B0SHIRT001",
-                     *             "attributes": [],
+                     *             "attributes": [
+                     *               {
+                     *                 "name": "gender",
+                     *                 "value": "men"
+                     *               },
+                     *               {
+                     *                 "name": "fit",
+                     *                 "value": "Oversized"
+                     *               },
+                     *               {
+                     *                 "name": "fabric",
+                     *                 "value": "100% Cotton"
+                     *               },
+                     *               {
+                     *                 "name": "gsm",
+                     *                 "value": "220"
+                     *               },
+                     *               {
+                     *                 "name": "image_count",
+                     *                 "value": "6"
+                     *               }
+                     *             ],
                      *             "brand": "Other Brand",
                      *             "cannot_measure": [],
                      *             "facts_source": {

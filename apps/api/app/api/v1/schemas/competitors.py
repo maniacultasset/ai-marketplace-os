@@ -28,7 +28,8 @@
   a client never calls a stopped or cancelled one finished.
 
 Every model refuses unknown keys. Third-party text is capped (title 500, product type 64, other
-text 200, at most 20 attributes with unique names). `cannot_measure` is a closed list: a member added later is a MAJOR change
+text 200, at most 20 attributes with unique names). The attributes of an item are the facts Amazon's
+catalog gives of it and its image count (V2 week 2 T20; the names: `adapters.market.FACT_NAMES`). `cannot_measure` is a closed list: a member added later is a MAJOR change
 (RULES §11). There is no gaps field (Q14: later, as a nullable expand).
 """
 
@@ -152,7 +153,14 @@ class ComparableItem(_Out):
     browse_node: Text | None = None
     price: MarketAmount | None = None
     attributes: Annotated[list[ComparableAttribute], Field(max_length=MAX_ATTRIBUTES)] = Field(
-        default_factory=list
+        default_factory=list,
+        description=(
+            "What Amazon's catalog says of this product, each name at most once: `gender`, `fit`, "
+            "`fabric`, `sleeve`, `pattern`, `gsm` (the fabric weight, a number), `neck`, `color` "
+            "and `image_count` (how many pictures it has, without the swatch). A missing name is "
+            "not known: never show it as 0 or as different. Always empty for `own` and in an "
+            "older research. More names can be added later: leave an unknown one out."
+        ),
     )
     cannot_measure: Reasons = Field(default_factory=list)
     facts_source: FactSourceOut | None = Field(
