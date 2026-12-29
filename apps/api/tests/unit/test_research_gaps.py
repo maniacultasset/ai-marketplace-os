@@ -71,6 +71,20 @@ def test_each_result(name: str, says: dict[str, Any], want: str | None) -> None:
     assert _result(name, _own(**says)) == want
 
 
+@pytest.mark.parametrize(
+    ("name", "says", "text"),
+    [
+        ("fabric", {"fabric_type": "100% Bamboo"}, "Bamboo T-Shirt for Men"),
+        ("color", {"color": "Black, White"}, "Black and white tee"),
+    ],
+)
+def test_no_gap_when_the_text_says_it_in_other_words(
+    name: str, says: dict[str, Any], text: str
+) -> None:
+    assert gaps([_shown(name)], _own(**says), text) == ()
+    assert _result(name, _own(**says), "A tee for men") == "not_in_text"
+
+
 def test_a_value_read_from_a_photo_is_asked_to_be_checked() -> None:
     (gap,) = gaps([_shown("fit")], _own(fit=told("Slim", source="ai")), TEXT)
     assert gap.text == (

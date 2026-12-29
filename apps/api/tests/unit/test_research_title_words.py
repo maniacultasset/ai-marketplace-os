@@ -180,6 +180,14 @@ def test_a_run_of_letters_too_long_for_a_word_is_no_word(run: str) -> None:
         ("fabric", "100% Cotton", "It is not cotton", False),
         ("fabric", "60% cotton, 40% polyester", "Cotton tee", False),
         ("fabric", "60% cotton, 40% polyester", "Polyester and cotton tee", True),
+        # a fabric the lists do not know: without its shares, and each part on its own
+        ("fabric", "100% Bamboo", "Bamboo T-Shirt for Men", True),
+        ("fabric", "Pure Bamboo Fabric", "Bamboo T-Shirt for Men", True),
+        ("fabric", "70% Bamboo, 30% Jute", "Made of 70% bamboo and 30% jute", True),
+        ("fabric", "70% Bamboo 30% Jute", "Jute and bamboo tee", True),
+        ("fabric", "70% Bamboo, 30% Jute", "Bamboo tee", False),
+        ("fabric", "100% Bamboo", "It is not bamboo", False),
+        ("fabric", "100% Pure", "A tee for men", False),
         ("gsm", "240 GSM", "Heavy 240GSM knit", True),
         ("gsm", "240 GSM", "GSM: 240", True),
         ("gsm", "200-220 GSM", "Knit of 200-220 GSM", True),
@@ -188,6 +196,14 @@ def test_a_run_of_letters_too_long_for_a_word_is_no_word(run: str) -> None:
         ("neck", "Round Neck", "Round neckline", True),
         ("neck", "Round Neck", "All year round", False),
         ("color", "Gray", "A grey tee", True),
+        ("color", "Black, White", "Black and white tee", True),
+        ("color", "Black And Navy", "Navy blue tee with black trim", True),
+        ("color", "Black, White", "Black tee", False),
+        ("color", "Black, White", "Black tee, not white", False),
+        ("fit", "Slim, Regular", "In slim and regular fit", True),
+        ("fit", "Slim, Regular", "A slim wallet pocket, regular fit", False),
+        ("pattern", "Tie and Dye", "Tie-dye tee", True),
+        ("pattern", "Tie and Dye", "Tie waist, natural dye", False),  # one name, not a list
     ],
 )
 def test_the_text_says_a_fact(fact: str, value: str, text: str, says: bool) -> None:

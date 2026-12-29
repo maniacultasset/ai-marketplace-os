@@ -3,7 +3,9 @@
 - `text_says(text, fact, value)`: the listing text says this value of the seller's fact, in any
   spelling the word lists know (`half sleeves` for `Short Sleeve`). A word that means something
   else alone needs its noun near it (`Fit: Slim`), a number of GSM its unit, and a mix all of its
-  fabrics. `not cotton` does not say cotton.
+  fabrics. A fabric the lists do not know is looked for without its shares and without `pure`. Of a
+  list (`Black, White`) each part is looked for on its own, unless the whole is one name (`Tie and
+  Dye`). `not cotton` does not say cotton.
 - `true_of(own, meanings, words)`: a word of a title is true for the seller's product, by what the
   seller told: the list it belongs to decides (a colour is compared with the colour alone, never
   with the lining's), and a word of no list must stand in what describes the product. A fact that
@@ -32,7 +34,7 @@ from app.services.market_data.product_words import (
     spellings,
     tokens,
 )
-from app.services.market_data.similar import plain_fabric
+from app.services.market_data.similar import NOT_THE_FABRIC, plain_fabric
 from app.services.photo_facts import canonical, fold
 
 __all__ = ["FACT_LISTS", "meanings_of", "text_says", "true_of"]
@@ -59,11 +61,12 @@ NEAR: Final = 2  # the words between a loose word and its noun, at most one
 ORGANIC_COTTON: Final = "organic cotton"
 _NUMBER: Final = re.compile(r"\d+")
 _PARTS: Final = re.compile(r"[,;/|&]|\band\b")
+_SHARE: Final = re.compile(r"\d+(?:\.\d+)?\s*%")
 _FREE: Final = NEGATIONS | {"free"}
 
 
-def _near(words: Sequence[str], at: int, size: int, nouns: frozenset[str]) -> bool:
-    around = [*words[max(0, at - NEAR) : at], *words[at + size : at + size + NEAR]]
+def _near(words: Sequence[str], at: int, reach: int, nouns: frozenset[str]) -> bool:
+    around = [*words[max(0, at - reach) : at], *words[at + 1 : at + 1 + reach]]
     return any(word in nouns for word in around)
 
 
@@ -76,24 +79,51 @@ def _weight(text: str, value: str) -> bool:
     return bool(re.search(rf"(?<![\d.]){n} ?{unit}\b|\bgsm ?:? ?{n}(?![\d.])", fold(text)))
 
 
-def text_says(text: str, fact: str, value: str) -> bool:
-    words, said = tokens(text), tokens(value)
-    if fact == "gsm":
-        return bool(places(words, said)) or _weight(text, value)
-    if fact == "fabric":
-        named = [said[a:b] for a, b, means in phrases(said) if any(k == FABRIC for k, _ in means)]
-        return all(places(words, name) for name in named or [said])
-    wanted = {tuple(said)}
+def _listed(value: str) -> list[str]:
+    return [part for part in _PARTS.split(fold(value)) if tokens(part)]
+
+
+def _fabrics(value: str) -> list[list[str]]:
+    """The words of each fabric in `value`: the ones the lists know, else each part of it."""
+    said = tokens(value)
+    named = [said[a:b] for a, b, means in phrases(said) if any(k == FABRIC for k, _ in means)]
+    if named:
+        return named
+    parts = [
+        [word for word in tokens(part) if word not in NOT_THE_FABRIC]
+        for part in _listed(_SHARE.sub(",", value))
+    ]
+    return [part for part in parts if part] or [said]
+
+
+def _says(words: Sequence[str], fact: str, value: str, reach: int = NEAR) -> bool:
+    """The text says `value` as one thing, in any spelling the lists know."""
+    wanted = {tuple(tokens(value))}
     meant = canonical(FACT_LISTS[fact], value)
     if meant is not None:
         wanted |= spellings(FACT_LISTS[fact], meant)
     nouns = NOUNS.get(fact)
     return any(
-        nouns is None or len(want) > 1 or want[0] not in LOOSE or _near(words, at, 1, nouns)
+        nouns is None or len(want) > 1 or want[0] not in LOOSE or _near(words, at, reach, nouns)
         for want in wanted
         if want
         for at in places(words, want)
     )
+
+
+def text_says(text: str, fact: str, value: str) -> bool:
+    words = tokens(text)
+    if fact == "gsm":
+        return bool(places(words, tokens(value))) or _weight(text, value)
+    if fact == "fabric":
+        return all(places(words, name) for name in _fabrics(value))
+    if _says(words, fact, value):
+        return True
+    parts = _listed(value)
+    if len(parts) < 2 or canonical(FACT_LISTS[fact], value) is not None:
+        return False
+    # one noun can stand for the whole list: `slim and regular fit`
+    return all(_says(words, fact, part, NEAR + len(parts) - 1) for part in parts)
 
 
 def meanings_of(fact: str, value: str) -> frozenset[str]:
