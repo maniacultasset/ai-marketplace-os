@@ -737,8 +737,14 @@ def _sent_record(
 
 
 SKU_EXISTS_MESSAGE: Final = (
-    "The SKU {sku} is already on {name}, so nothing was sent. Bring that listing into Kuinn, or use "
-    "another SKU."
+    "The SKU {sku} is already on {name}, so nothing was sent. To list this product from Kuinn, "
+    "delete it in Kuinn and add it again with another SKU. Or remove that SKU in your {name} "
+    "seller account, then send again."
+)
+# after any earlier send the product cannot be deleted in Kuinn (`services/product_delete`)
+SKU_EXISTS_SENT_MESSAGE: Final = (
+    "The SKU {sku} is already on {name}, and Kuinn cannot tell whether it is this product, so "
+    "nothing was sent. Change it in your {name} seller account, or ask Kuinn support."
 )
 SKU_UNSURE_MESSAGE: Final = (
     "{name} did not answer an earlier send, and the SKU {sku} is there now. Kuinn cannot tell "
@@ -789,6 +795,12 @@ async def _unanswered(ctx: JobContext, prep: Prepared) -> tuple[bool, frozenset[
     return bool(keys), frozenset().union(*noted)
 
 
+async def _exists_message(ctx: JobContext, prep: Prepared) -> str:
+    async with tenant_uow(ctx.tenant_id) as uow:
+        sent_before = await uow.submissions.latest(prep.listing.id) is not None
+    return SKU_EXISTS_SENT_MESSAGE if sent_before else SKU_EXISTS_MESSAGE
+
+
 async def _require_skus(
     ctx: JobContext,
     prep: Prepared,
@@ -809,7 +821,7 @@ async def _require_skus(
     for sku, there in shown.items():
         step = sku_rule(accepted=sku in noted, shown=there, adopted=prep.adopted)
         if step == "stop_exists":
-            message = SKU_UNSURE_MESSAGE if unanswered else SKU_EXISTS_MESSAGE
+            message = SKU_UNSURE_MESSAGE if unanswered else await _exists_message(ctx, prep)
             raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, message, sku)
         if step == "stop_gone":
             raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_GONE_MESSAGE, sku)

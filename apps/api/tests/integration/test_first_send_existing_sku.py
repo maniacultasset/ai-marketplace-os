@@ -135,11 +135,20 @@ def _unsure(amz: AmzWorld, job_id: str, sku: str) -> None:
     assert "Check it in your Amazon seller account." in words, words
 
 
-def _stopped(amz: AmzWorld, job_id: str, sku: str) -> None:
-    status, code, words = _said(amz, job_id)
-    assert (status, code) == ("failed", "SKU_CONFLICT"), words
-    assert sku in words and "already on Amazon" in words, words
-    assert "Bring that listing into Kuinn, or use another SKU." in words
+NEVER_SENT = (
+    "The SKU {sku} is already on Amazon, so nothing was sent. To list this product from Kuinn, "
+    "delete it in Kuinn and add it again with another SKU. Or remove that SKU in your Amazon "
+    "seller account, then send again."
+)
+SENT_BEFORE = (
+    "The SKU {sku} is already on Amazon, and Kuinn cannot tell whether it is this product, so "
+    "nothing was sent. Change it in your Amazon seller account, or ask Kuinn support."
+)
+
+
+def _stopped(amz: AmzWorld, job_id: str, sku: str, words: str = NEVER_SENT) -> None:
+    """`words`: a product with an earlier send can no longer be deleted in Kuinn."""
+    assert _said(amz, job_id) == ("failed", "SKU_CONFLICT", words.format(sku=sku))
 
 
 async def _file(amz: AmzWorld, made: Made) -> tuple[str, dict[str, Any]]:
@@ -218,6 +227,65 @@ async def test_one_old_size_stops_the_whole_family(
     _stopped(amz, job_id, old)
     assert amz.writes() == 0 and _outcomes(amz, made) == []
     assert _title(amz, old) == OLD_TITLE
+
+
+@pytest.mark.parametrize("sizes", [False, True], ids=["single", "sizes"])
+async def test_a_sku_removed_at_the_marketplace_is_sent_by_the_next_publish(
+    api: httpx.AsyncClient, amz: AmzWorld, wire: Wire, sizes: bool
+) -> None:
+    parent, kids = _family(amz.pub) if sizes else (None, {})
+    made = await approved(amz.pub, sku=parent)
+    old = sorted(kids)[1] if sizes else _sku(amz.pub, made)
+    _seller_has(amz, old)
+    _stopped(amz, await _send(api, amz, made), old)
+    await amz.control(spapi_deleted=[old])
+    await _send(api, amz, made)
+    assert _outcomes(amz, made) == [(1, "create", "accepted", None)]
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
+
+
+async def test_a_product_added_again_with_another_sku_is_sent(
+    api: httpx.AsyncClient, amz: AmzWorld, wire: Wire
+) -> None:
+    made = await approved(amz.pub)
+    sku = _sku(amz.pub, made)
+    _seller_has(amz, sku)
+    _stopped(amz, await _send(api, amz, made), sku)
+    headers = amz.world.headers("owner@acme.test")
+    url = f"/api/v1/products/{amz.pub.listing(made.listing_id)['product_id']}"
+    old = (await api.get(url, headers=headers)).json()
+    body = {
+        "sku": f"{sku}-B",
+        "title": old["title"],
+        "category": old["category"],
+        "attributes": {"color": "blue", "fabric_type": "cotton", "style": "Straight"},
+        "mrp": old["mrp"],
+        "selling_price": old["selling_price"],
+        "gender": old["gender"],
+        "product_identifier": {k: old["product_identifier"][k] for k in ("type", "value")},
+    }
+    # the barcode belongs to one product, so the old one goes first
+    held = await api.post("/api/v1/products", headers=headers, json=body)
+    assert held.status_code in (409, 422), held.text
+    assert (await api.delete(url, headers=headers)).status_code == 204
+    added = await api.post("/api/v1/products", headers=headers, json=body)
+    assert added.status_code == 201, added.text
+    again = await approved(amz.pub, sku=f"{sku}-B")
+    await _send(api, amz, again)
+    assert _outcomes(amz, again) == [(1, "create", "accepted", None)]
+    assert _title(amz, sku) == OLD_TITLE
+
+
+async def test_a_style_with_an_old_size_can_be_deleted(
+    api: httpx.AsyncClient, amz: AmzWorld, wire: Wire
+) -> None:
+    parent, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=parent)
+    _seller_has(amz, sorted(kids)[1])
+    _stopped(amz, await _send(api, amz, made), sorted(kids)[1])
+    url = f"/api/v1/products/{amz.pub.listing(made.listing_id)['product_id']}"
+    gone = await api.delete(url, headers=amz.world.headers("owner@acme.test"))
+    assert gone.status_code == 204, gone.text
 
 
 # ---- a read that fails or cannot be understood ----
@@ -429,7 +497,12 @@ async def test_an_item_the_seller_made_during_a_rate_limit_wait_gets_no_write(
     )
     while amz.pub.job(latest)["status"] == "queued":
         await _run(latest)
-    _stopped(amz, str(latest), sku)
+    _stopped(amz, str(latest), sku, SENT_BEFORE)
+    product = amz.pub.listing(made.listing_id)["product_id"]
+    kept = await api.delete(
+        f"/api/v1/products/{product}", headers=amz.world.headers("owner@acme.test")
+    )
+    assert kept.status_code == 409, kept.text  # so these words do not say to delete it
 
 
 async def test_a_rate_limit_after_a_lost_answer_keeps_the_item_ours(
@@ -475,7 +548,7 @@ async def test_a_job_lost_just_before_its_send_reads_again(
         _seller_has(amz, sku)
     assert await _taken_up_again(amz, job_id) == "ended"
     if old:
-        _stopped(amz, job_id, sku)
+        _stopped(amz, job_id, sku, SENT_BEFORE)
         assert amz.writes() == 0 and _title(amz, sku) == OLD_TITLE
         assert _outcomes(amz, made) == [(1, "create", "pending", None)]
     else:
@@ -558,7 +631,7 @@ async def test_a_size_refused_at_first_is_not_taken_from_the_seller_later(
     newer = await _new_version(amz.pub, made)
     job_id = await _send(api, amz, newer)
     if old:
-        _stopped(amz, job_id, refused)
+        _stopped(amz, job_id, refused, SENT_BEFORE)
         assert amz.writes() == writes
         assert _title(amz, refused) == OLD_TITLE
     else:
