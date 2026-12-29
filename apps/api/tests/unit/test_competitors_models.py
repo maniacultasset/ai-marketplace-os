@@ -24,8 +24,10 @@ from app.api.v1.schemas.competitors import (
     ComparableItem,
     ComparableSetOut,
     CompetitorsOut,
+    FactSourceOut,
     MarketAmount,
     PricePositionOut,
+    PriceRangeOut,
 )
 from pydantic import BaseModel, ValidationError
 
@@ -34,6 +36,8 @@ MODELS: tuple[type[BaseModel], ...] = (
     MarketAmount,
     ComparableItem,
     PricePositionOut,
+    PriceRangeOut,
+    FactSourceOut,
     ComparableSetOut,
     CompetitorsOut,
 )
@@ -379,3 +383,111 @@ def test_pending_access_is_told_apart_from_unsupported(reason: str) -> None:
         {"listing_id": str(uuid.uuid4()), "cannot_measure": [reason]}
     )
     assert out.cannot_measure == [reason]
+
+
+# ---- 3.1.0: where a fact comes from, and a range without an own price (T10, T14, T15) ----
+
+AT = "2026-12-28T10:00:00Z"
+CATALOG = {"source": "amazon_catalog", "at": AT}
+PRICE = {"source": "amazon_price", "at": AT}
+RANGE = {
+    "min": {"amount": "499", "currency": "INR"},
+    "median": {"amount": "649", "currency": "INR"},
+    "max": {"amount": "899", "currency": "INR"},
+}
+
+
+def test_an_answer_of_3_0_0_still_reads_and_the_new_fields_are_null() -> None:
+    out = ComparableSetOut.model_validate(_set())
+    assert out.price_range is None and out.price_position is not None
+    assert out.price_position.own_price is None and out.price_position.own_source is None
+    assert out.own is not None
+    for item in (out.own, *out.items):
+        assert item.facts_source is None and item.price_source is None
+
+
+def test_every_new_field_is_optional_in_the_schema() -> None:
+    defs = ComparableSetOut.model_json_schema()["$defs"]
+    top = ComparableSetOut.model_json_schema()
+    for schema, added in (
+        (defs["ComparableItem"], {"facts_source", "price_source"}),
+        (defs["PricePositionOut"], {"own_price", "own_source"}),
+        (top, {"price_range"}),
+    ):
+        assert added <= set(schema["properties"])
+        assert added.isdisjoint(schema["required"])
+
+
+def test_a_fact_carries_its_source_and_time() -> None:
+    body = _set(
+        items=[_item(facts_source=CATALOG, price_source=PRICE)],
+        price_position={
+            **RANGE,
+            "own": "within",
+            "own_price": {"amount": "699", "currency": "INR"},
+            "own_source": {"source": "kuinn", "at": AT},
+        },
+        price_range=RANGE,
+    )
+    out = ComparableSetOut.model_validate(body)
+    assert ComparableSetOut.model_validate_json(out.model_dump_json()) == out
+    assert out.items[0].facts_source == FactSourceOut.model_validate(CATALOG)
+    assert out.price_position is not None and out.price_position.own_source is not None
+    assert out.price_position.own_source.source == "kuinn"
+
+
+def test_a_source_is_documented_text_and_not_a_closed_list() -> None:
+    """A later source is then no major version."""
+    assert FactSourceOut.model_validate({"source": "a_later_one", "at": AT}).source
+    source = FactSourceOut.model_json_schema()["properties"]["source"]
+    assert "enum" not in source and source["type"] == "string"
+    for name in ("amazon_catalog", "amazon_price", "amazon_listing", "kuinn"):
+        assert f"`{name}`" in source["description"]
+
+
+@pytest.mark.parametrize(
+    "over", [{"source": ""}, {"source": "x" * 65}, {"at": "2026-12-28T10:00:00"}, {"at": None}]
+)
+def test_a_source_needs_a_name_and_a_time_with_its_zone(over: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        FactSourceOut.model_validate({**CATALOG, **over})
+
+
+def test_the_stored_own_price_fits_the_source_model() -> None:
+    from app.services.market_data import own_price
+
+    schema = FactSourceOut.model_json_schema()["properties"]["source"]
+    assert schema["maxLength"] == own_price.SOURCE_MAX
+    for name in (own_price.OWN_FROM_AMAZON, own_price.OWN_FROM_KUINN):
+        assert f"`{name}`" in schema["description"]
+
+
+def test_a_source_never_names_a_price_that_is_not_there() -> None:
+    with pytest.raises(ValidationError):
+        ComparableItem.model_validate(_item(price=None, price_source=PRICE))
+    with pytest.raises(ValidationError):
+        PricePositionOut.model_validate({**RANGE, "own": "within", "own_source": CATALOG})
+
+
+def test_a_range_needs_no_own_price() -> None:
+    out = ComparableSetOut.model_validate(_set(price_position=None, price_range=RANGE))
+    assert out.price_range is not None and out.price_range.median.amount == "649"
+
+
+def test_a_range_is_ordered_and_in_one_currency() -> None:
+    for over in (
+        {"median": {"amount": "900", "currency": "INR"}},
+        {"max": {"amount": "899", "currency": "USD"}},
+    ):
+        with pytest.raises(ValidationError):
+            PriceRangeOut.model_validate({**RANGE, **over})
+    with pytest.raises(ValidationError):  # the own price is placed in the range's currency
+        PricePositionOut.model_validate(
+            {**RANGE, "own": "within", "own_price": {"amount": "7", "currency": "USD"}}
+        )
+
+
+def test_no_range_when_the_pricing_role_is_missing() -> None:
+    body = _set(pricing="role_missing", price_position=None, price_range=RANGE)
+    with pytest.raises(ValidationError):
+        ComparableSetOut.model_validate(body)

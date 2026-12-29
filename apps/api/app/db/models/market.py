@@ -1,13 +1,14 @@
-"""The v2-6 market-data tables of revisions 0047_v2_market_data, 0050_v2_competitor_snapshots and
-0051_v2_fee_tables (v2-6 PLAN D9; CODE-PLAN T15, T16; DATABASE.md Appendices D, F and H).
+"""The v2-6 market-data tables of revisions 0047_v2_market_data, 0050_v2_competitor_snapshots,
+0051_v2_fee_tables and 0054_v2_product_research (v2-6 PLAN D9; CODE-PLAN T15, T16; V2 Week 2 T10;
+DATABASE.md Appendices D, F, H and I).
 
 Tenant: `listing_keyword_sets` (the trusted keyword clusters of one scan; SELECT and INSERT only,
-append-only by the 0042/07 guard) and `comparables` (one stored competitor refresh of a listing;
-SELECT, INSERT and DELETE for the keep-10 prune, never UPDATE) and `fee_tables` (a brand's own
+append-only by the 0042/07 guard) and `comparables` (one stored competitor refresh of a listing or
+of a product; SELECT, INSERT and DELETE for the keep-10 prune, never UPDATE) and `fee_tables` (a brand's own
 fee table per marketplace and category; SELECT, INSERT and UPDATE of the rules, version, who and
 when, never DELETE). Columns, defaults, keys and indexes mirror the revisions under the same
 names; the CHECK constraints, grants, triggers and RLS policies live only in `alembic/sql/0047/`,
-`alembic/sql/0050/` and `alembic/sql/0051/`."""
+`alembic/sql/0050/`, `alembic/sql/0051/` and `alembic/sql/0054/`."""
 
 from __future__ import annotations
 
@@ -95,10 +96,13 @@ class ListingKeywordSet(TenantScoped, Base):
 
 
 class Comparable(TenantScoped, Base):
-    """One stored competitor refresh of a Kuinn listing: at most 10 other sellers' products of
-    the same product type, the seller's own item and the search terms, each in the frozen
-    competitor model's JSON (`api/v1/schemas/competitors.py`), prices as given (amount text plus
-    currency). One row per refresh job; the newest 10 per listing are kept."""
+    """One stored competitor refresh of its one owner, a Kuinn listing or (0054) a product that
+    may have no listing: exactly one of `listing_id` and `product_id` is set
+    (`ck_comparables_owner`). At most 10 other sellers' products of the same product type, the
+    seller's own item and the search terms, each in the frozen competitor model's JSON
+    (`api/v1/schemas/competitors.py`), prices as given (amount text plus currency). One row per
+    refresh job; the newest 10 per owner are kept. `own_price` is the own price that was used,
+    with its source and time (`services/market_data/own_price.py`)."""
 
     __tablename__ = "comparables"
     __table_args__ = (
@@ -109,6 +113,7 @@ class Comparable(TenantScoped, Base):
         to_row("comparables", "listing_id", "listings", ondelete="CASCADE"),
         to_row("comparables", "marketplace_account_id", "marketplace_accounts"),
         to_row("comparables", "job_run_id", "job_runs", ondelete="SET NULL (job_run_id)"),
+        to_row("comparables", "product_id", "products", ondelete="CASCADE"),
         Index(
             conv("ix_comparables_listing"),
             "tenant_id",
@@ -116,17 +121,26 @@ class Comparable(TenantScoped, Base):
             text("fetched_at DESC"),
         ),
         Index(conv("ix_comparables_marketplace_account"), "tenant_id", "marketplace_account_id"),
+        Index(
+            conv("ix_comparables_product"),
+            "tenant_id",
+            "product_id",
+            text("fetched_at DESC"),
+            postgresql_where=text("product_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = id_column()
     tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    listing_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    listing_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    product_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     marketplace_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     job_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     anchor_sku: Mapped[str] = mapped_column(Text)
     anchor_asin: Mapped[str | None] = mapped_column(Text)
     query: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
     own: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    own_price: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     items: Mapped[list[Any]] = mapped_column(JSONB, server_default=EMPTY_LIST)
     pricing: Mapped[str] = mapped_column(Text)
     cannot_measure: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=EMPTY_TEXT_ARRAY)

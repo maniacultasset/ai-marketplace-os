@@ -1,10 +1,10 @@
-"""0050 (V2 Week 3, v2-6 W3CA-08, 10, 11) without a database: chained on 0048 (0051 sits on top); the
+"""0050 (V2 Week 3, v2-6 W3CA-08, 10, 11) without a database: chained on 0048 (0054 is the head); the
 tenant purge order is 0048's plus exactly `comparables` right after `listing_keyword_sets`, the
 account purge is 0047's plus one counted `comparables` DELETE before the job, listing and account
 deletes, and both down files restore the previous bodies byte for byte; every step has its down
 file; the table step has no FK and the FK step locks `tenants` first; no gaps column; the read
 roles never see the items, own item, query or pricing; app_rw holds DELETE and no UPDATE; RLS is
-the 0005 template; the ORM declares the same names."""
+the 0005 template; the ORM declares the same names, with what 0054 added on top."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ ALEMBIC = Path(__file__).resolve().parents[2] / "alembic"
 SQL = ALEMBIC / "sql" / "0050"
 SQL_0048 = ALEMBIC / "sql" / "0048"
 SQL_0047 = ALEMBIC / "sql" / "0047"
+SQL_0054 = ALEMBIC / "sql" / "0054"
 REVISION = "0050_v2_competitor_snapshots"
 TABLE_SQL = SQL / "01_comparables.up.sql"
 
@@ -53,8 +54,8 @@ def test_chained_on_0048() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    # 0052_v2_fix_not_applied sits on top, then the Week 4 0051_v2_fee_tables
-    # (`test_0052_sql_parity.py`, `test_0051_sql_parity.py`)
+    # 0052_v2_fix_not_applied sits on top, then 0051_v2_fee_tables, then 0054_v2_product_research
+    # (`test_0052_sql_parity.py`, `test_0051_sql_parity.py`, `test_0054_sql_parity.py`)
     assert len(script.get_heads()) == 1
     assert REVISION in {r.revision for r in script.walk_revisions()}
     module = _module()
@@ -246,6 +247,8 @@ def test_orm_declares_the_same_names() -> None:
 
     table: Any = Comparable.__table__
     sql = _read(TABLE_SQL) + _read(SQL / "04_fks.up.sql")
+    # 0054 gives a set a second kind of owner: its columns, its index and its FK
+    sql += _read(SQL_0054 / "01_product_owner.up.sql") + _read(SQL_0054 / "03_fks.up.sql")
     names = {c.name for c in table.constraints if c.name} | {i.name for i in table.indexes}
     in_sql = set(re.findall(r"(?:CONSTRAINT|INDEX) ((?:fk|uq|pk|ix)_comparables\w*)", sql))
     assert names == in_sql
@@ -253,6 +256,8 @@ def test_orm_declares_the_same_names() -> None:
         "id",
         "tenant_id",
         "listing_id",
+        "product_id",
+        "own_price",
         "marketplace_account_id",
         "job_run_id",
         "anchor_sku",
@@ -272,6 +277,7 @@ def test_orm_declares_the_same_names() -> None:
         "fk_comparables_listing_id": "CASCADE",
         "fk_comparables_marketplace_account_id": None,
         "fk_comparables_job_run_id": "SET NULL (job_run_id)",
+        "fk_comparables_product_id": "CASCADE",
     }
 
 

@@ -5424,7 +5424,11 @@ export interface components {
             browse_node?: string | null;
             /** Cannot Measure */
             cannot_measure?: ("reviews" | "ratings" | "product_type" | "sales_rank" | "price" | "currency" | "too_few_prices" | "pricing_role_missing" | "marketplace_unsupported" | "marketplace_access_pending")[];
+            /** @description The source of the title, brand, product type, sales rank, browse node and attributes. Null when it is not known. */
+            facts_source?: components["schemas"]["FactSourceOut"] | null;
             price?: components["schemas"]["MarketAmount"] | null;
+            /** @description The source of `price`. Null when there is no price or it is not known. */
+            price_source?: components["schemas"]["FactSourceOut"] | null;
             /** Product Type */
             product_type?: string | null;
             /** Sales Rank */
@@ -5454,6 +5458,8 @@ export interface components {
             /** Partial */
             partial: boolean;
             price_position?: components["schemas"]["PricePositionOut"] | null;
+            /** @description The lowest, middle and highest price of `items`, with no own price needed. Null when too few items have a price, or when it was not worked out. */
+            price_range?: components["schemas"]["PriceRangeOut"] | null;
             /**
              * Pricing
              * @description `role_missing`: Amazon refused the price read for this account, so no prices are shown. Connecting the same Amazon account again may help: it can be done while the account is still active, and a new refresh is not held for the long wait. `partial`: some prices could not be read.
@@ -5722,6 +5728,20 @@ export interface components {
             source_type: "marketplace_observed" | "kuinn_draft" | "seller_entered" | "kuinn_inferred" | "unavailable";
             /** Text */
             text: string;
+        };
+        /** FactSourceOut */
+        FactSourceOut: {
+            /**
+             * At
+             * Format: date-time
+             * @description When the fact was read, or saved in Kuinn.
+             */
+            at: string;
+            /**
+             * Source
+             * @description Where the fact comes from. `amazon_catalog`: Amazon's catalog. `amazon_price`: Amazon's price read. `amazon_listing`: the seller's own live offer on Amazon. `kuinn`: the value saved on the product in Kuinn. More can be added later: show an unknown one with a neutral text.
+             */
+            source: string;
         };
         /**
          * FailedItemOut
@@ -10132,6 +10152,16 @@ export interface components {
              * @enum {string}
              */
             own: "below" | "within" | "above";
+            /** @description The seller's own price that was placed. Null when not kept. */
+            own_price?: components["schemas"]["MarketAmount"] | null;
+            /** @description The source of `own_price`. Null when it is not known. */
+            own_source?: components["schemas"]["FactSourceOut"] | null;
+        };
+        /** PriceRangeOut */
+        PriceRangeOut: {
+            max: components["schemas"]["MarketAmount"];
+            median: components["schemas"]["MarketAmount"];
+            min: components["schemas"]["MarketAmount"];
         };
         /** ProductBulkDeleteRequest */
         ProductBulkDeleteRequest: {

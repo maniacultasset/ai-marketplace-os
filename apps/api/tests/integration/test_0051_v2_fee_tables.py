@@ -84,7 +84,9 @@ def test_chained_on_0052_single_head() -> None:
     from app.db.migrations import alembic_config
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [REVISION]
+    # the V2 Week 2 0054_v2_product_research sits on top (`test_0054_v2_product_research.py`)
+    assert len(script.get_heads()) == 1
+    assert REVISION in {r.revision for r in script.walk_revisions()}
     rev = script.get_revision(REVISION)
     assert rev is not None and rev.down_revision == PREVIOUS
 
@@ -106,7 +108,9 @@ def test_a_second_head_is_seen(tmp_path: Path) -> None:
     )
     cfg = Config()
     cfg.set_main_option("script_location", str(copy))
-    assert set(ScriptDirectory.from_config(cfg).get_heads()) == {REVISION, PREVIOUS}
+    heads = set(ScriptDirectory.from_config(cfg).get_heads())
+    # 0052 loses its child; the head (0054, on 0051) stays
+    assert heads == {ScriptDirectory.from_config(alembic_config()).get_current_head(), PREVIOUS}
 
 
 def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:
@@ -117,7 +121,6 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
         order_before = list(scalar(conn, "SELECT purge_tenant_order()"))
     assert TABLE not in before["tables"]
     command.upgrade(cfg, REVISION)
-    command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its index
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         after = _shape(conn)
         assert after["tables"] == before["tables"] | {TABLE}
@@ -138,6 +141,9 @@ def test_upgrade_downgrade_upgrade(alembic_env: MakeConfig, scratch_db: ScratchD
     command.upgrade(cfg, REVISION)
     with psycopg.connect(scratch_db.libpq, autocommit=True) as conn:
         assert _shape(conn) == after
+    # `alembic check` compares at head; 0054 sits on top and the ORM mirrors both
+    command.upgrade(cfg, "head")
+    command.check(cfg)  # the ORM mirrors the table, its keys, its FKs and its index
 
 
 def test_rerun_after_the_fk_tail_times_out(alembic_env: MakeConfig, scratch_db: ScratchDb) -> None:

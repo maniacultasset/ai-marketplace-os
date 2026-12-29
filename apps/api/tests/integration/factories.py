@@ -796,6 +796,26 @@ def comparable(
     return insert(conn, "comparables", **values)  # type: ignore[no-any-return]
 
 
+def product_comparable(
+    conn: Conn, tenant_id: UUID, product_id: UUID, marketplace_account_id: UUID, **columns: Any
+) -> UUID:
+    """V2 Week 2 T10 (0054): one stored research of `product_id`, which needs no listing and has
+    no item on Amazon (no `anchor_asin`, no `own`)."""
+    values: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "product_id": product_id,
+        "marketplace_account_id": marketplace_account_id,
+        "anchor_sku": f"SKU-{_next()}",
+        "query": Jsonb(["men cotton t-shirts"]),
+        "items": Jsonb([comparable_item("B0COMP0001"), comparable_item("B0COMP0002")]),
+        "pricing": "ok",
+        "cannot_measure": ["reviews", "ratings"],
+        "fetched_at": datetime.now(UTC),
+        **columns,
+    }
+    return insert(conn, "comparables", **values)  # type: ignore[no-any-return]
+
+
 def category_request(
     conn: Conn, tenant_id: UUID, created_by: UUID, product_id: UUID | None = None, **columns: Any
 ) -> UUID:
