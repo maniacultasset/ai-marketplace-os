@@ -91,6 +91,10 @@ SELLER_ACTION_TEXT: Final[Mapping[str, str]] = {
     "edit_content": "This text does not pass the marketplace's rules, for example a title that "
     "is too long. Edit the listing to fix it, then save a new version.",
 }
+BARCODE_KEPT_TEXT: Final = (
+    "Amazon does not accept the barcode of this product, and Kuinn cannot send another one because "
+    "Amazon already has the listing. Change the barcode in Seller Central."
+)
 APPROVED_BEFORE_TEXT: Final = (
     "This version was approved before, so it cannot be approved again. Edit the text and save it "
     "as a new version."
@@ -387,6 +391,8 @@ class ReadFacts:
     before the send): no version is approved twice, so only a new one goes on."""
     partly_sent: bool = False
     """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
+    barcode_kept: bool = False
+    """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
     only_skipped: bool = False
     """Every closed question behind the open ERROR rows was skipped: no answer to use."""
 
@@ -433,6 +439,8 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
                 "kind": "none",
                 "text": f"Kuinn's fix for {fields} goes out with the next update.",
             }
+        if f.barcode_kept:
+            return {"kind": "none", "text": BARCODE_KEPT_TEXT}
         return {"kind": "none"}
     if state == "fixing":
         return {"kind": "wait", "text": "Kuinn is preparing a fix for the listing."}
@@ -462,6 +470,8 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             "text": "This needs a step outside Kuinn first. The task says what to do.",
         }
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
+        if f.seller_action == "edit_identifier" and f.barcode_kept:
+            return {"kind": f.seller_action, "text": BARCODE_KEPT_TEXT}
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
         if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
@@ -495,6 +505,8 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         }
     if f.partly_sent:
         return {"kind": "none", "text": PARTLY_SENT_TEXT}
+    if f.barcode_kept:
+        return {"kind": "none", "text": BARCODE_KEPT_TEXT}
     return {"kind": "none"}
 
 
@@ -719,6 +731,14 @@ async def _asked_action(
     return seller_action([r for r in rows if ACTION_OF.get(r.error_code) != action], lanes)
 
 
+async def _barcode_kept(uow: TenantUnitOfWork, listing: Any, rows: Sequence[Any]) -> bool:
+    from app.services.listing_edit import about_barcode, keeps_its_barcode
+
+    if not any(r.source in ADAPTER_SOURCES and about_barcode(r) for r in rows):
+        return False
+    return await keeps_its_barcode(uow, listing)
+
+
 async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     """The `ResolutionOut` fields of one listing (the caller checked it exists)."""
     from app.services.listings import remote_check
@@ -805,6 +825,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and not report_retryable(latest.error_report_json)
             and await part_of_family_refused(uow, listing)
         ),
+        barcode_kept=await _barcode_kept(uow, listing, open_errors),
         only_skipped=bool(closed_asks) and not any(closed_asks),
     )
     state = state_of(facts)

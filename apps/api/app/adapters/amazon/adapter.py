@@ -92,6 +92,7 @@ from app.adapters.amazon.market import (
     parse_keyword_results,
 )
 from app.adapters.amazon.precheck import PrecheckResult
+from app.adapters.amazon.sent import COUNTRY
 from app.adapters.amazon.snapshot import judged, judged_severity, normalise_item
 from app.adapters.base import (
     MARKET_ACCESS_PENDING,
@@ -1285,8 +1286,9 @@ def _read_index(attributes: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
     a child's read drops the image rows: an image issue fails `listing` and no image path reads
     as succeeded, never a wrong `images[k]` (SI8 fix round 1, R1-1). A child whose theme has no
     COLOR axis (e.g. `SIZE`) sends every image in version order, so it keeps the image rows; a
-    child with no readable theme drops them."""
-    index = reverse_index(None)
+    child with no readable theme drops them. The country of origin has one attribute in every
+    product type; the other attributes only a template maps stay on `listing`."""
+    index = {**reverse_index(None), COUNTRY: ("facts.country_of_origin",)}
     if not _is_child(attributes) or not _theme_has_colour(attributes):
         return index
     return {name: paths for name, paths in index.items() if name not in IMAGE_NAMES}
