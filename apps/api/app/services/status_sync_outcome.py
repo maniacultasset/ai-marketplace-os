@@ -336,8 +336,17 @@ async def apply_sync(
     await _settle(uow, listing, decision, merged)
     # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
     found = all(r.state is not None for r in reads)
+    refused_send = open_row if decision.submission_to == "rejected" else None
     await _sync_read_issues(
-        uow, job_id, listing, merged, item_ids, scope, close=published and found
+        uow,
+        # the errors that refuse a send are that send's, as if its own answer had carried them: a
+        # task behind one of them, closed by a person, then lets the same version go out again
+        job_id if refused_send is None else refused_send.job_id,
+        listing,
+        merged,
+        item_ids,
+        scope,
+        close=published and found,
     )
     if published and found:
         await _close_barcode(uow, listing, merged)

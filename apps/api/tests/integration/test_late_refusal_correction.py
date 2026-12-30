@@ -6,6 +6,7 @@ an item Amazon holds is not sent again."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import httpx
@@ -14,7 +15,7 @@ import pytest
 from . import failure_support
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
-from .publish_support import approved, publish_and_run
+from .publish_support import approved, publish_and_run, publish_one
 from .review_support import OWNER, Made, edited
 from .test_corrected_fact_resend import (
     BARCODE,
@@ -227,3 +228,45 @@ async def test_a_listing_stopped_for_its_barcode_goes_on_with_a_new_text(
     assert amz.pub.listing(made.listing_id)["marketplace_state"] == "live"
     assert _open_errors(amz, made) == []
     assert (await _step(api, amz, made))["text"] == ""
+
+
+@pytest.mark.parametrize("code", ["18299", "4005007", "4005008", "8560"])
+async def test_a_step_done_at_amazon_after_a_later_read_lets_the_version_go_out(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """The task says: close it and send the listing again. Until a person closes it, nothing goes
+    out; then the same approved version goes out once, and a second refusal gets its own task."""
+    made = await _refused_later(api, amz, monkeypatch, (code, []))
+    before = amz.writes()
+    asked = []
+    for _ in range(2):
+        refused = await publish_one(api, amz.pub, made)
+        assert refused["error"]["error_code"] == "DUPLICATE_SUBMISSION_BLOCKED"
+        (task,) = await _asked(api, amz)
+        assert task not in asked
+        asked.append(task)
+        closed = await api.post(
+            f"/api/v1/tasks/{task}/close",
+            headers={**amz.world.headers(OWNER), "Idempotency-Key": str(uuid.uuid4())},
+            json={"resolution": "done"},
+        )
+        assert closed.status_code == 200, closed.text
+        assert amz.writes() == before  # closing it sends nothing by itself
+        if len(asked) == 2:
+            _done_at_amazon(amz, made)
+        (key,) = [k for k in amz.state.spapi_items if k[1] == _sku(amz.pub, made)]
+        still = list(amz.state.spapi_items[key]["issues"])
+        await _send(api, amz, made)
+        before += 1
+        assert amz.writes() == before
+        assert BARCODE[0] not in _patched(amz)
+        amz.state.spapi_items[key]["issues"] = still
+        await _sync(amz.pub, made.listing_id)
+    assert amz.pub.listing(made.listing_id)["marketplace_state"] == "live"
+    assert [s["retry_justification"] for s in amz.pub.submissions(made.listing_id)] == [
+        None,
+        "human_resolution",
+        "human_resolution",
+    ]
+    assert _open_errors(amz, made) == []
+    assert await _asked(api, amz) == []
