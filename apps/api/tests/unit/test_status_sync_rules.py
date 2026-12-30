@@ -1105,17 +1105,30 @@ def test_a_refused_parent_waits_for_its_sizes(state: str, main: dict[str, Any]) 
 
 
 @pytest.mark.parametrize(("state", "main"), REFUSED_MAIN)
-def test_a_refused_parent_is_told_after_an_hour(state: str, main: dict[str, Any]) -> None:
-    for polls in (3, MAX_POLLS):
-        d = _decide(_style(state, "processing", None, **main), polls=polls)
-        assert (d.listing_to, d.reason, d.submission_to) == (
-            "failed",
-            "marketplace_rejected",
-            "rejected",
-        )
+def test_a_refused_parent_is_told_after_an_hour_and_read_on(
+    state: str, main: dict[str, Any]
+) -> None:
+    """Also when only the marketplace can lift the refusal: a size may still go on sale."""
     error = _read_error(ErrorCode.ACCOUNT_PERMISSION_DENIED)
-    d = _decide(_style(state, "processing", errors=(error,), **main), polls=3)
-    assert (d.listing_to, d.reason) == ("blocked", "marketplace_action_required")
+    for errors in ((), (error,)):
+        for polls in (3, 7, MAX_POLLS):
+            reads = _style(state, "processing", None, errors=errors, **main)
+            d = _decide(reads, polls=polls)
+            assert (d.listing_to, d.submission_to, d.marketplace_state) == (None, None, "inactive")
+            assert (d.event, d.next_in) == ("sync", next_slot(min(polls + 1, 9)) or DAILY)
+            assert (d.items["A"], d.items["B"]) == ("processing", "processing")
+
+
+@pytest.mark.parametrize(("state", "main"), REFUSED_MAIN)
+def test_a_refused_parent_stays_told_when_the_reads_start_again(
+    state: str, main: dict[str, Any]
+) -> None:
+    d = _decide(_style(state, "processing", "processing", **main), current="inactive", polls=0)
+    assert (d.marketplace_state, d.event, d.listing_to) == ("inactive", None, None)
+    sold = _decide(_style(state, "live", "processing", **main), current="inactive", polls=0)
+    assert (sold.marketplace_state, sold.event) == ("partially_live", "sync")
+    over = _decide(_style("processing", "processing", "processing"), current="inactive", polls=5)
+    assert (over.marketplace_state, over.event) == ("processing", "sync")
 
 
 @pytest.mark.parametrize("size", ["live", "inactive", "rejected"])
@@ -1138,19 +1151,19 @@ def test_a_parent_not_found_is_no_refusal() -> None:
 
 
 @pytest.mark.parametrize(
-    ("state", "reason", "sizes", "alone"),
+    ("status", "state", "sizes", "alone"),
     [
-        ("failed", "marketplace_rejected", ["processing", "processing"], True),
-        ("failed", "marketplace_rejected", ["rejected", "processing"], False),
-        ("failed", "marketplace_rejected", ["rejected", "rejected"], False),
-        ("failed", "publish_partial", ["processing", "processing"], False),
-        ("published", None, ["processing", "processing"], False),
+        ("published", "inactive", ["processing", "processing"], True),
+        ("published", "inactive", ["rejected", "processing"], True),  # one it never took waits too
+        ("published", "inactive", ["inactive", "processing"], False),
+        ("published", "processing", ["processing", "processing"], False),
+        ("validated", "inactive", ["processing", "processing"], False),
     ],
 )
-def test_no_step_starts_by_itself_for_a_refused_parent_alone(
-    state: str, reason: str | None, sizes: list[str], alone: bool
+def test_a_family_not_for_sale_for_its_main_item_alone(
+    status: str, state: str, sizes: list[str], alone: bool
 ) -> None:
-    listing = SimpleNamespace(status=state, status_reason=reason)
+    listing = SimpleNamespace(status=status, marketplace_state=state)
     items = [
         SimpleNamespace(item_role="parent", marketplace_state="rejected"),
         *(SimpleNamespace(item_role="child", marketplace_state=one) for one in sizes),

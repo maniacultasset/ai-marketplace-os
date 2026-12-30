@@ -1,8 +1,10 @@
 """A family of which the marketplace refuses only the main item [DB]: the error is told at once, the
-listing says so after an hour of reads, and nothing changes while a size is on sale."""
+listing asks for a person after an hour of reads, the reads go on, and nothing changes while a size
+is on sale."""
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import httpx
@@ -11,16 +13,46 @@ import pytest
 from . import failure_support
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
-from .test_family_stop_points import Line, _new, line
+from .imports_support import run_job
+from .review_support import OWNER
+from .test_family_long_path import _next
+from .test_family_stop_points import Family, Line, _new, line
 from .test_family_third_send import _press, _step
 from .test_first_refusals import _committed_rows
 from .test_status_sync_job import _hours_to_next_read
 from .test_status_sync_not_buyable import _sync
+from .test_unanswered_send_reads import _later
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz", "line"]
 
 ERROR = {"code": "90220", "message": "Refused.", "severity": "ERROR"}
+START = "Amazon refused the main item of this listing, and no size is on sale now. "
+SEND = "edit the text and save it as a new version, and approve and send it. Kuinn keeps looking."
+MAIN = f"{START}First open the problem to see what is wrong. Then {SEND}"
+MAIN_TASK = f"{START}First do what the open task says. Then {SEND}"
+MAIN_FIX = f"{START}Kuinn has a fix ready. To send it, {SEND}"
+
+
+def _refuse_main(amz: AmzWorld, one: Family, error: dict[str, Any]) -> None:
+    (key,) = [k for k in amz.state.spapi_items if k[1] == one.parent]
+    amz.state.spapi_items[key]["issues"] = [{**ERROR, **error}]
+
+
+def _sizes_are(amz: AmzWorld, one: Family, mode: str) -> None:
+    for sku in one.sizes:
+        amz.state.spapi_get[sku] = mode
+
+
+def _is(amz: AmzWorld, one: Family) -> tuple[Any, ...]:
+    row = amz.pub.listing(one.made.listing_id)
+    return row["status"], row["status_reason"], row["marketplace_state"]
+
+
+async def _shown_as(api: httpx.AsyncClient, amz: AmzWorld, one: Family) -> tuple[str, int]:
+    url = f"/api/v1/listings/{one.made.listing_id}"
+    read = (await api.get(url, headers=amz.world.headers(OWNER))).json()
+    return read["display_state"], read["needs_you_count"]
 
 
 @pytest.mark.parametrize("named", [False, True], ids=["as a whole", "on one field"])
@@ -29,14 +61,11 @@ async def test_a_refused_main_item_is_told_at_the_fourth_read(
 ) -> None:
     one = await _new(amz)
     await _press(api, amz, one.made)
-    (key,) = [k for k in amz.state.spapi_items if k[1] == one.parent]
-    names = {"attributeNames": ["item_name"]} if named else {}
-    amz.state.spapi_items[key]["issues"] = [{**ERROR, **names}]
-    for sku in one.sizes:
-        amz.state.spapi_get[sku] = "no_asin"
+    _refuse_main(amz, one, {"attributeNames": ["item_name"]} if named else {})
+    _sizes_are(amz, one, "no_asin")
     for read in range(4):
-        listing = amz.pub.listing(one.made.listing_id)
-        assert (listing["status"], listing["sync_poll_count"]) == ("published", read)
+        assert _is(amz, one) == ("published", None, "processing")
+        assert amz.pub.listing(one.made.listing_id)["sync_poll_count"] == read
         await _sync(amz.pub, one.made.listing_id)
         errors = amz.pub.rows(
             "SELECT count(*) FROM listing_issues WHERE listing_id = %s AND severity = 'error' "
@@ -44,17 +73,68 @@ async def test_a_refused_main_item_is_told_at_the_fourth_read(
             [one.made.listing_id],
         )
         assert errors == [(1,)]  # told from the first read on
-    listing = amz.pub.listing(one.made.listing_id)
-    assert (listing["status"], listing["status_reason"]) == ("failed", "marketplace_rejected")
-    assert amz.pub.submissions(one.made.listing_id)[-1]["outcome"] == "rejected"
-    # as for a family whose sizes are refused: the open error says what is wrong
-    assert await _step(api, amz, one.made) == ("idle", "none", "")
-    jobs = amz.pub.rows(
-        "SELECT kind, status FROM job_runs WHERE listing_id = %s AND status IN ('queued', "
-        "'running')",
-        [one.made.listing_id],
+    assert _is(amz, one) == ("published", None, "inactive")
+    assert await _shown_as(api, amz, one) == ("needs_you", 1)
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN)
+    assert amz.pub.submissions(one.made.listing_id)[-1]["outcome"] == "accepted"
+    assert line.count() == one.once() and line.count("PATCH") == {}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["as a whole", "on one field"])
+async def test_sizes_that_go_on_sale_later_bring_the_listing_back(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, named: bool
+) -> None:
+    """However long they take: the reads the scheduler starts go on, a day apart at the end."""
+    one = await _new(amz)
+    await _press(api, amz, one.made)
+    _refuse_main(amz, one, {"attributeNames": ["item_name"]} if named else {})
+    _sizes_are(amz, one, "no_asin")
+    for _ in range(11):
+        assert await _later(amz.pub, one.made) == ["listing_status_sync"]
+    assert _is(amz, one) == ("published", None, "inactive")
+    assert 20 < _hours_to_next_read(amz.pub, one.made.listing_id) <= 25
+    _sizes_are(amz, one, "buyable")
+    assert await _later(amz.pub, one.made) == ["listing_status_sync"]
+    assert _is(amz, one) == ("published", None, "live")
+    assert await _step(api, amz, one.made) == ("live", "none", "")
+    assert amz.pub.submissions(one.made.listing_id)[-1]["outcome"] == "live"
+
+
+async def test_a_person_can_look_now_and_the_refusal_stays_told(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    one = await _new(amz)
+    await _press(api, amz, one.made)
+    _refuse_main(amz, one, {})
+    _sizes_are(amz, one, "no_asin")
+    for _ in range(4):
+        await _sync(amz.pub, one.made.listing_id)
+    look = await api.post(
+        f"/api/v1/listings/{one.made.listing_id}/refresh-status",
+        headers={**amz.world.headers(OWNER), "Idempotency-Key": str(uuid.uuid4())},
     )
-    assert jobs == [] and line.count() == one.once() and line.count("PATCH") == {}
+    assert look.status_code == 202, look.text
+    assert amz.pub.listing(one.made.listing_id)["sync_poll_count"] == 0  # the reads start again
+    await run_job(uuid.UUID(look.json()["job_id"]))
+    assert _is(amz, one) == ("published", None, "inactive")
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN)
+
+
+async def test_the_step_it_names_sends_the_family_again(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    one = await _new(amz)
+    await _press(api, amz, one.made)
+    _refuse_main(amz, one, {})
+    _sizes_are(amz, one, "no_asin")
+    for _ in range(4):
+        await _sync(amz.pub, one.made.listing_id)
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN)
+    await _next(api, amz, one)
+    line.asked.clear()
+    await _press(api, amz, one.made)
+    assert line.count("PATCH") == one.once() and line.count() == {}
+    assert _is(amz, one) == ("published", None, "processing")
 
 
 async def test_a_refused_main_item_changes_nothing_while_a_size_is_on_sale(
@@ -75,36 +155,47 @@ async def test_a_refused_main_item_changes_nothing_while_a_size_is_on_sale(
 
 async def _refused_late(
     api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, error: dict[str, Any]
-) -> Any:
+) -> Family:
     """The error of the main item comes with the very read that ends the wait for its sizes."""
     monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
     one = await _new(amz)
     await _press(api, amz, one.made)
-    for sku in one.sizes:
-        amz.state.spapi_get[sku] = "no_asin"
+    _sizes_are(amz, one, "no_asin")
     for _ in range(3):
         await _sync(amz.pub, one.made.listing_id)
-    (key,) = [k for k in amz.state.spapi_items if k[1] == one.parent]
-    amz.state.spapi_items[key]["issues"] = [{**ERROR, **error}]
+    _refuse_main(amz, one, error)
     await _sync(amz.pub, one.made.listing_id)
-    listing = amz.pub.listing(one.made.listing_id)
-    assert (listing["status"], listing["status_reason"]) == ("failed", "marketplace_rejected")
+    assert _is(amz, one) == ("published", None, "inactive")
     return one
+
+
+def _tasks(amz: AmzWorld, one: Family) -> list[tuple[Any, ...]]:
+    return amz.pub.rows(
+        "SELECT t.kind, t.status FROM listing_issues i JOIN human_tasks t ON t.id = "
+        "i.human_task_id WHERE i.listing_id = %s AND i.status = 'open'",
+        [one.made.listing_id],
+    )
 
 
 async def test_an_error_that_comes_late_still_reaches_a_person(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     one = await _refused_late(api, amz, monkeypatch, {"code": "NEW-ONE"})
-    tasks = amz.pub.rows(
-        "SELECT t.kind, t.status FROM listing_issues i JOIN human_tasks t ON t.id = "
-        "i.human_task_id WHERE i.listing_id = %s AND i.status = 'open'",
-        [one.made.listing_id],
-    )
-    assert tasks == [("marketplace_error_review", "open")]
+    assert _tasks(amz, one) == [("marketplace_error_review", "open")]
 
 
-async def test_a_value_kuinn_can_correct_starts_no_send_by_itself(
+async def test_an_approval_the_marketplace_asks_for_opens_its_task_and_the_reads_go_on(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = await _refused_late(api, amz, monkeypatch, {"code": "18299"})
+    assert _tasks(amz, one) == [("permission_decision", "open")]
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN_TASK)
+    _sizes_are(amz, one, "buyable")
+    assert await _later(amz.pub, one.made) == ["listing_status_sync"]
+    assert _is(amz, one) == ("published", None, "live")
+
+
+async def test_a_value_kuinn_can_correct_goes_out_with_the_version_a_person_sends(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The correction is kept for the next send, and a person starts that one."""
@@ -126,3 +217,10 @@ async def test_a_value_kuinn_can_correct_starts_no_send_by_itself(
         [one.made.listing_id],
     )
     assert sends == [("succeeded",)] and line.count() == one.once()
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN_FIX)
+    await _next(api, amz, one)
+    line.bodies.clear()
+    await _press(api, amz, one.made)
+    (body,) = line.bodies[one.parent]
+    (sent,) = [p["value"] for p in body["patches"] if p["path"] == "/attributes/department"]
+    assert [v["value"] for v in sent] == ["WOMEN"]

@@ -58,7 +58,7 @@ from app.services.resolution.plan import (
     cause_of,
     label,
 )
-from app.services.status_sync import MAX_POLLS, WAITING
+from app.services.status_sync import MAX_POLLS, WAITING, only_parent_refused
 
 MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
@@ -136,6 +136,15 @@ LAST_SEND_REFUSED_TEXT: Final = (
     "Then edit the text and save it as a new version, and approve and send it."
 )
 """A corrected detail makes no version by itself any more, so the text is edited after it."""
+MAIN_REFUSED_TEXT: Final = (
+    "Amazon refused the main item of this listing, and no size is on sale now. {first} edit the "
+    "text and save it as a new version, and approve and send it. Kuinn keeps looking."
+)
+"""The version Amazon has is never sent again as it is, so a new one is the step that works."""
+MAIN_REFUSED_OPEN: Final = "First open the problem to see what is wrong. Then"
+MAIN_REFUSED_TASK: Final = "First do what the open task says. Then"
+MAIN_REFUSED_QUESTION: Final = "First answer the open question. Then"
+MAIN_REFUSED_FIX: Final = "Kuinn has a fix ready. To send it,"
 
 
 # ---- labels ----
@@ -439,6 +448,10 @@ class ReadFacts:
     """A later send of the family makes the sizes the marketplace never took."""
     barcode_kept: bool = False
     """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
+    main_refused: bool = False
+    """A published family that is not for sale for its main item alone (`only_parent_refused`)."""
+    other_errors: bool = False
+    """An open ERROR row Kuinn has no repair for."""
     unconfirmed_by: str | None = None
     """The marketplace's name, when a published listing had every counted read and the marketplace
     has not said yet that it is there or that it is refused."""
@@ -493,8 +506,21 @@ def _own_way(f: ReadFacts) -> bool:
     )
 
 
+def _main_refused_text(f: ReadFacts) -> str:
+    first = MAIN_REFUSED_OPEN
+    if f.seller_tasks:
+        first = MAIN_REFUSED_QUESTION
+    elif f.marketplace_tasks:
+        first = MAIN_REFUSED_TASK
+    elif f.waiting_repairs and not f.other_errors:
+        first = MAIN_REFUSED_FIX
+    return MAIN_REFUSED_TEXT.format(first=first)
+
+
 def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
     if state == "live":
+        if f.main_refused:
+            return {"kind": "none", "text": _main_refused_text(f)}
         if f.waiting_repairs:
             fields = ", ".join(sorted(set(f.waiting_repairs)))[:200]
             return {
@@ -901,6 +927,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
         waiting_repairs=tuple(
             i.field_path for i in open_errors if lanes.get(i.id, ("",))[0] == "auto_repair"
         ),
+        other_errors=any(lanes.get(i.id, ("",))[0] != "auto_repair" for i in open_errors),
         seller_action=await _asked_action(uow, listing, open_errors, lanes, latest),
         answer_ready=(
             current is not None
@@ -952,6 +979,11 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
         ),
         adds_sizes=adds,
         barcode_kept=await _barcode_kept(uow, listing, open_errors),
+        main_refused=(
+            adds
+            and bool(open_errors)
+            and only_parent_refused(listing, await uow.listing_items.for_listing(listing.id))
+        ),
         unconfirmed_by=(
             listing.marketplace.capitalize()
             if listing.status == "published"

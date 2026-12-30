@@ -26,9 +26,10 @@ invariant 9). No I/O.
   and Kuinn keeps reading. In a family that holds unless a child is live or still waiting; beside
   a rejected, inactive or removed child it neither stops the reads nor starts a resend (such a
   family waited before). A family whose main item is refused, as a whole or for one field, while
-  its sizes only wait is told so at the fourth counted read (`PARENT_POLLS`), as a rejected one:
-  no size sells without it. Not sooner, since nothing reads the listing after that move and its
-  sizes may still go on sale; the error itself is told at the first read;
+  its sizes only wait takes that path too from the fourth counted read on (`PARENT_POLLS`), also
+  when the refusal is an account permission: `inactive`, the seller acts next, and the reads go on,
+  so a size that goes on sale later brings the listing back. A read a person asks for starts the
+  count again and changes nothing of that. The error itself is told at the first read;
   still processing → a counted poll, and after the 9th one a day: the listing stays published and
   its submission accepted, for as long as the marketplace says nothing against it. On
   `failed/publish_partial` (D7) only the
@@ -181,7 +182,8 @@ def _item_state(read: ItemRead, previous: str | None, *, published: bool) -> str
 
 
 PARENT_POLLS: Final = 3
-"""The counted polls a family waits for its sizes when its main item is refused: about an hour."""
+"""The counted polls a family waits for its sizes when its main item is refused: about an hour.
+Sizes that go on sale before then ask nobody to do anything."""
 
 
 def refused_parent(reads: Sequence[ItemRead]) -> bool:
@@ -190,12 +192,12 @@ def refused_parent(reads: Sequence[ItemRead]) -> bool:
 
 
 def only_parent_refused(listing: Any, items: Sequence[Any]) -> bool:
-    """A family that ended as refused for its main item alone (`_decide`). Its sizes may still go on
-    sale, so only a person sends it again (`resolution.run`)."""
-    if (listing.status, listing.status_reason) != ("failed", "marketplace_rejected"):
+    """A published family that is not for sale for its main item alone (`_decide`): the listing reads
+    `inactive` and no size does."""
+    if (listing.status, listing.marketplace_state) != ("published", "inactive"):
         return False
     sizes = [i.marketplace_state for i in items if i.item_role != "parent"]
-    return 0 < len(sizes) < len(items) and set(sizes) <= WAITING
+    return 0 < len(sizes) < len(items) and "inactive" not in sizes
 
 
 def _waits(current_state: str, states: Sequence[str]) -> bool:
@@ -306,8 +308,9 @@ def _decide(
     considered = [r for r in reads if not r.parent] or list(reads)
     if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
         return _not_buyable(items, current_state, poll_count)
-    if poll_count >= PARENT_POLLS and set(states) <= WAITING and refused_parent(reads):
-        agg = "rejected"
+    told = poll_count >= PARENT_POLLS or current_state == "inactive"
+    if told and set(states) <= WAITING and refused_parent(reads):
+        return _not_buyable(items, current_state, poll_count)
     if agg == "rejected" and _needs_permission(reads):
         return SyncDecision(
             items,
@@ -367,9 +370,9 @@ def _needs_permission(reads: Sequence[ItemRead]) -> bool:
 
 
 def _not_buyable(items: Mapping[str, str], current_state: str, poll_count: int) -> SyncDecision:
-    """SI9 B3 (D3), V2 T44: published and re-checked. The bounded counted polls first (the offer
-    or the fix may be on its way), then a daily uncounted poll; the poll
-    count stays within the 0..9 CHECK."""
+    """SI9 B3 (D3), V2 T44, a refused main item: published and re-checked. The bounded counted polls
+    first (the offer or the fix may be on its way), then a daily uncounted poll; the poll count
+    stays within the 0..9 CHECK."""
     if poll_count < MAX_POLLS:
         count, counted = poll_count + 1, True
         next_in = next_slot(count) or DAILY
