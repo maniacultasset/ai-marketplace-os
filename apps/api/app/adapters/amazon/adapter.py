@@ -146,6 +146,7 @@ from app.adapters.family import (
     names,
     not_applied,
     taken,
+    told,
 )
 from app.adapters.market import CatalogItemRead, MarketRead, PriceRead
 from app.adapters.normalise import normalise, normalise_many
@@ -782,7 +783,8 @@ class AmazonAdapter(MarketplaceAdapter):
 
         def left(sku: str, text: str, paths: Sequence[str]) -> ItemResult:
             said[text].append(sku)
-            problem = not_applied(text.format(name=NAME, skus=sku), ErrorSource.AMAZON_ADAPTER)
+            message = told([(text, sku)], NAME, item.attempt)
+            problem = not_applied(message, ErrorSource.AMAZON_ADAPTER)
             return failed_item(family[sku].mapped.unit, paths, problem)
 
         async def send(sku: str, one: _Planned) -> ItemResult:
@@ -844,23 +846,24 @@ class AmazonAdapter(MarketplaceAdapter):
             raise type(stopped[1])(stopped[1].report, completed=())
         if len(said[NOT_FOUND_MESSAGE]) == len(results):  # nothing of the listing is there
             raise ListingNotFound(item.seller_sku)
-        told = [] if stopped is None else [stopped[1].report.errors[0]]
-        words = [text.format(name=NAME, skus=names(skus)) for text, skus in said.items() if skus]
-        if words:
-            told.append(not_applied(" ".join(words), ErrorSource.AMAZON_ADAPTER))
+        listed = [] if stopped is None else [stopped[1].report.errors[0]]
+        parts = [(text, names(skus)) for text, skus in said.items() if skus]
+        if parts:
+            message = told(parts, NAME, item.attempt)
+            listed.append(not_applied(message, ErrorSource.AMAZON_ADAPTER))
         apart = {sku for skus in said.values() for sku in skus} | (
             {stopped[0]} if stopped else set()
         )
         apart |= orphans
         refused = _aggregate(r for sku, r in results.items() if sku not in apart)
-        told += [f.error for f in refused if f.status == "failed" and f.error is not None]
+        listed += [f.error for f in refused if f.status == "failed" and f.error is not None]
         return self._result(
             item,
             [results[sku] for sku in family],
             ref=ref,
             bodies=bodies,
             transport_error=None if stopped is None else stopped[1].report,
-            told=told,
+            told=listed,
         )
 
     def _family_items(

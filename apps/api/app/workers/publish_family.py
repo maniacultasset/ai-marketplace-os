@@ -29,8 +29,17 @@ from mkos_schemas.enums import ItemMarketplaceState
 from mkos_schemas.errors import ErrorItem
 from mkos_schemas.publish import FieldResult, ItemResult
 
-from app.adapters.base import AdapterItem, AdapterListing
-from app.adapters.family import CLOSED_MESSAGE, Plan, Step, failed_item, not_applied, taken
+from app.adapters.base import MAX_ATTEMPTS, AdapterItem, AdapterListing
+from app.adapters.family import (
+    CLOSED_MESSAGE,
+    LAST_SEND_STEP,
+    Plan,
+    Step,
+    failed_item,
+    not_applied,
+    taken,
+    told,
+)
 from app.core.logging import get_logger
 from app.repositories.submissions import ItemAnswer
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
@@ -52,21 +61,26 @@ clock: Callable[[], float] = time.monotonic
 pause: Callable[[float], Awaitable[Any]] = asyncio.sleep
 
 ITEM_WAITS_MESSAGE: Final = (
-    "{name} did not answer for the SKU {sku}. {n} of {m} items have an answer. Wait 5 minutes, "
-    "then press Publish. Kuinn looks first and sends only what is missing."
+    "{name} did not answer for the SKU {sku}. {n} of {m} items have an answer."
 )
 PARENT_WAITS_MESSAGE: Final = (
-    "{name} did not answer for {sku}, the main item of this product, so the rest was not sent "
-    "yet. Wait 5 minutes, then press Publish. Kuinn looks first and sends only what is missing."
+    "{name} did not answer for {sku}, the main item of this product, so the rest was not sent yet."
+)
+WAIT_STEP: Final = (
+    "Wait 5 minutes, then press Publish. Kuinn looks first and sends only what is missing."
 )
 
 Hold = Callable[[JobContext, TenantUnitOfWork], Awaitable[None]]
 
 
-def waits(name: str, sku: str, *, answered: int, items: int, parent: bool = False) -> JobFailed:
-    """The job ends with the send still open: nothing is written before the item had its time."""
+def waits(
+    name: str, sku: str, *, answered: int, items: int, parent: bool = False, last: bool = False
+) -> JobFailed:
+    """The job ends with the send still open: nothing is written before the item had its time.
+    `last`: it is the version's last send, so Publish is refused and a new version closes it."""
     text = PARENT_WAITS_MESSAGE if parent else ITEM_WAITS_MESSAGE
-    message = text.format(name=name, sku=sku, n=answered, m=items)
+    step = LAST_SEND_STEP if last else WAIT_STEP
+    message = f"{text.format(name=name, sku=sku, n=answered, m=items)} {step}"
     return JobFailed(refusal_report(ErrorCode.SUBMISSION_NOT_APPLIED, "listing", message))
 
 
@@ -139,6 +153,7 @@ class FamilySteps:
         self._ctx, self._user, self._send = ctx, user_id, send_id
         self._hold, self.look, self._check = hold, look, check
         self._name, self._began, self._now = name, began, clock()
+        self._attempt = item.attempt
         self._units = {u.seller_sku: u for u in item.units() if u.seller_sku in plan}
         self._paths = {sku: tuple(paths[sku]) for sku in self._units}
         self._items: dict[str, uuid.UUID] = {}
@@ -224,19 +239,25 @@ class FamilySteps:
             answered=len(self.answered),
             items=len(self.plan),
             parent=self._units[seller_sku].item_role == "parent",
+            last=self._attempt >= MAX_ATTEMPTS,
         )
 
     def closed(self, error: ErrorItem) -> list[ItemResult]:
         """The whole send when it ends here: the items with no answer fail with `error` on exactly
         their planned paths, so the next send takes them too. One that went out keeps the code of
         a write with no answer (`unanswered_items`)."""
-        text = CLOSED_MESSAGE.format(name=self._name, skus="{sku}")
+
+        def unknown(sku: str) -> ErrorItem:
+            return not_applied(
+                told([(CLOSED_MESSAGE, sku)], self._name, self._attempt), error.source
+            )
+
         return [
             self.answered.get(sku)
             or failed_item(
                 unit,
                 self._paths[sku],
-                not_applied(text.format(sku=sku), error.source) if sku in self.later else error,
+                unknown(sku) if sku in self.later else error,
             )
             for sku, unit in self._units.items()
         ]

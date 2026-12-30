@@ -16,7 +16,9 @@ of each issue row the inbox shows.
 - `state_of(facts)` (pure): the precedence `live` > `fixing` > `checking` > `resubmitted` >
   `stopped` > `needs_marketplace` > `needs_you` > `fix_ready` > `idle`. A generation that failed
   (`failed/generation_failed`) with blocking rows open is `stopped` too, after `needs_you` (its
-  next step `regenerate`), so a fix job that ended with no version never reads `idle`.
+  next step `regenerate`), so a fix job that ended with no version never reads `idle`. A family
+  whose last send of a version still waits for an item is `needs_you` before `resubmitted`: no
+  send of that version follows.
 - `attempts(...)` (pure): one `precheck` per dry-run job and one per submission, newest first,
   at most 10. An attempt's window runs from its start to the next attempt's start: its failures
   are the ERROR rows first seen in it (the dry run's channel and version for a pre-check, the
@@ -37,6 +39,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
+from app.adapters.base import MAX_ATTEMPTS as MAX_SENDS
 from app.adapters.registry import adds_sizes
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
@@ -114,6 +117,11 @@ PARTLY_SENT_ADDS_TEXT: Final = (
     "and send. Kuinn adds the missing sizes and sends changes for the others."
 )
 """Where a later send can make a missing size (`registry.adds_sizes`)."""
+LAST_SEND_OPEN_TEXT: Final = (
+    "Kuinn does not have an answer for every item of this listing, and this version was sent 3 "
+    "times, so it cannot be sent again. Edit the text and save it as a new version, then approve "
+    "and send it. Kuinn looks first and adds what is missing."
+)
 
 
 # ---- labels ----
@@ -402,6 +410,9 @@ class ReadFacts:
     before the send): no version is approved twice, so only a new one goes on."""
     partly_sent: bool = False
     """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
+    last_send_open: bool = False
+    """A `failed` family whose version had its last send, and that send still waits for an item:
+    Publish is refused (`publish_gate`), and the send of a new version closes it."""
     adds_sizes: bool = False
     """A later send of the family makes the sizes the marketplace never took."""
     barcode_kept: bool = False
@@ -420,6 +431,8 @@ def state_of(f: ReadFacts) -> str:
         return "fixing"
     if f.live_preview or (f.remote_check_status == "pending" and f.live_status_sync):
         return "checking"
+    if f.last_send_open:
+        return "needs_you"  # also after Kuinn's own resend: nothing goes on by itself
     if (
         f.latest_submission is not None
         and f.latest_submission[0] == "system"
@@ -495,6 +508,8 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         if f.seller_action == "edit_identifier" and f.barcode_kept:
             return {"kind": f.seller_action, "text": BARCODE_STOPPED_TEXT}
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
+    if state == "needs_you" and f.last_send_open and not f.seller_tasks:
+        return {"kind": "edit_content", "text": LAST_SEND_OPEN_TEXT}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
         if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
             return {
@@ -865,6 +880,14 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and latest is not None
             and not report_retryable(latest.error_report_json)
             and await part_of_family_refused(uow, listing)
+        ),
+        last_send_open=(
+            adds
+            and listing.status == "failed"
+            and latest is not None
+            and latest.outcome == "pending"
+            and latest.attempt >= MAX_SENDS
+            and latest.listing_version_id == listing.approved_version_id
         ),
         adds_sizes=adds,
         barcode_kept=await _barcode_kept(uow, listing, open_errors),

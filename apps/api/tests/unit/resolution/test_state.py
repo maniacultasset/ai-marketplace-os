@@ -94,6 +94,24 @@ def test_a_settled_resend_is_not_resubmitted() -> None:
     assert state_of(ReadFacts(status="publishing", latest_submission=("user", "pending"))) == "idle"
 
 
+def test_an_open_last_send_asks_for_a_new_version() -> None:
+    """Also after Kuinn's own resend; an open question or a barcode to correct is asked first."""
+    facts = ReadFacts(
+        status="failed",
+        latest_submission=("system", "pending"),
+        last_send_open=True,
+        partly_sent=True,
+        adds_sizes=True,
+    )
+    assert state_of(facts) == "needs_you"
+    step = next_step("needs_you", facts)
+    assert step["kind"] == "edit_content"
+    assert "sent 3 times" in step["text"] and "Edit the text" in step["text"]
+    assert next_step("needs_you", replace(facts, seller_tasks=(T(),)))["kind"] == "answer"
+    barcode = replace(facts, seller_action="edit_identifier")
+    assert next_step("needs_you", barcode)["kind"] == "edit_identifier"
+
+
 def test_a_marketplace_block_without_its_task_is_not_needs_marketplace() -> None:
     facts = ReadFacts(status="blocked", status_reason="marketplace_action_required")
     assert state_of(facts) == "idle"

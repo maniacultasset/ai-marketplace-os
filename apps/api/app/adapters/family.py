@@ -13,7 +13,7 @@ adapter knows nothing of the database; the job knows nothing of the calls.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Final, Literal, Protocol
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -21,7 +21,7 @@ from mkos_schemas.enums import ErrorSource, ItemMarketplaceState, RetryClass
 from mkos_schemas.errors import ErrorItem
 from mkos_schemas.publish import FieldResult, ItemResult
 
-from app.adapters.base import AdapterItem
+from app.adapters.base import MAX_ATTEMPTS, AdapterItem
 
 Plan = Mapping[str, Sequence[str] | None]
 NAMED_MAX: Final = 3
@@ -36,6 +36,26 @@ NOT_FOUND_MESSAGE: Final = (
     "{name} does not find {skus}, so their change was not made. Check them in your {name} seller "
     "account."
 )
+LAST_SEND_STEP: Final = (
+    "This version was sent 3 times, so it cannot be sent again. Edit the text and save it as a new "
+    "version, then approve and publish it."
+)
+"""What follows the last send of a version (`publish_gate`): only a new version goes on."""
+_ON_THE_LAST_SEND: Final[Mapping[str, str]] = {
+    CLOSED_MESSAGE: "{name} did not answer for the SKU {skus} and does not show it.",
+    NOT_SENT_MESSAGE: "Not sent, because {name} stopped answering before them: {skus}.",
+}
+
+
+def told(parts: Iterable[tuple[str, str]], name: str, attempt: int) -> str:
+    """`parts` (a sentence, the SKUs it names) as one message of send number `attempt` of the
+    version. On the last one no sentence asks for another send: `LAST_SEND_STEP` ends them all."""
+    own = _ON_THE_LAST_SEND if attempt >= MAX_ATTEMPTS else {}
+    parts = list(parts)
+    words = [own.get(text, text).format(name=name, skus=skus) for text, skus in parts]
+    if any(text in own for text, _ in parts):
+        words.append(LAST_SEND_STEP)
+    return " ".join(words)
 
 
 Step = Literal["write", "not_shown"]
