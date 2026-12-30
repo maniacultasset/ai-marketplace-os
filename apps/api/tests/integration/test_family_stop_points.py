@@ -296,7 +296,7 @@ async def test_after_a_parent_the_marketplace_did_not_take(
     assert line.count() == {one.parent: 1}
     _older(amz)
     assert await _run(await _start(api, amz, one.made)) == "ended"
-    assert line.count() == {**one.once(), one.parent: 2}  # the first of the two counted nowhere
+    assert line.count() == {**one.once(), one.parent: 2}  # only the second was taken
     assert _outcomes(amz, one.made)[-1] == (2, "create", "accepted", None)
 
 
@@ -323,7 +323,7 @@ async def test_after_a_refusal_before_its_commit(
     amz.state.spapi_invalid.clear()
     _older(amz)
     assert await _run(await _start(api, amz, one.made)) == "ended"
-    assert line.count() == {**one.once(), one.parent: 2}  # asked twice, taken once
+    assert line.count() == {**one.once(), one.parent: 2}  # refused, then taken
     assert _outcomes(amz, one.made)[-1] == (2, "create", "accepted", None)
 
 
@@ -378,7 +378,7 @@ async def test_after_the_last_answer_nothing_is_asked(
 # ---- shown late ----
 
 
-async def test_a_parent_shown_only_after_its_time_is_the_same_item_twice(
+async def test_a_parent_shown_late_gets_the_same_content_again(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line
 ) -> None:
     one = await _new(amz)
@@ -410,6 +410,53 @@ async def test_a_size_shown_after_its_send_was_closed_is_ours(
     assert line.count() == one.once() and line.count("PATCH") == {late: 1}
     assert _outcomes(amz, one.made)[-1] == (2, "patch", "accepted", None)
     _published(amz, one)
+
+
+async def test_a_parent_shown_between_two_sends_stays_ours(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    """The first send noted that it was not there, so it is Kuinn's for the second one too."""
+    one = await _new(amz)
+    line.drop.add(one.parent)
+    amz.state.spapi_get[one.parent] = "gone"
+    job_id = await _start(api, amz, one.made)
+    assert await _run(job_id) == "retry"
+    assert await _run(job_id) == "ended"
+    _older(amz)
+    size = one.sizes[0]
+    line.fault = lambda r: (
+        httpx.Response(500, json={}) if r.method == "GET" and _last(r) == size else None
+    )
+    again = await _start(api, amz, one.made)
+    assert await _run(again) == "retry"  # the first send is closed, the second not begun
+    line.fault = lambda _r: None
+    del amz.state.spapi_get[one.parent]
+    line.drop.add(one.parent)
+    assert await _run(again) == "retry"
+    assert await _run(again) == "ended"
+    assert line.count() == {**one.once(), one.parent: 2}
+    assert _outcomes(amz, one.made)[-1] == (2, "create", "accepted", None)
+
+
+async def test_a_size_that_was_never_made_is_not_added_by_a_change(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    """What a send after the close can do as long as a missing size goes only as a change: nothing
+    is made, nothing else is touched, and the seller reads why."""
+    one = await _new(amz)
+    late = one.sizes[1]
+    line.fault = _down(late)
+    job_id = await _start(api, amz, one.made)
+    assert await _run(job_id) == "retry"
+    assert await _run(job_id) == "ended"
+    await _closes_without(api, amz, line, one, late, asked=1)
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    assert line.count() == one.once() and line.count("PATCH") == {late: 1}
+    assert _outcomes(amz, one.made)[-1] == (2, "patch", "error", "SUBMISSION_NOT_APPLIED")
+    last = await _start(api, amz, one.made)
+    assert await _run(last) == "ended"
+    assert "an update cannot add it" in _said(amz, last)[2]
+    assert line.count("PATCH") == {late: 1} and len(_outcomes(amz, one.made)) == 2
 
 
 # ---- a rate limit ----
@@ -621,6 +668,37 @@ async def test_a_second_worker_writes_no_item_the_first_one_has(
     assert line.count() == one.once() and _outcomes(amz, one.made) == ACCEPTED
 
 
+async def test_a_run_does_not_write_an_item_that_got_its_mark_meanwhile(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    from app.repositories.uow import tenant_uow
+    from app.workers.publish_family import FamilySteps
+
+    one = await _new(amz)
+    taken = one.sizes[1]
+    job_id = await _start(api, amz, one.made)
+    real = FamilySteps.before
+
+    async def late(self: Any, sku: str) -> Any:
+        if sku == taken:
+            async with tenant_uow(amz.world.tenant("acme")) as uow:
+                send = await uow.submissions.latest(one.made.listing_id)
+                assert send is not None
+                items = await uow.listing_items.for_listing(one.made.listing_id)
+                assert await uow.field_results.add_mark(
+                    send, next(i.id for i in items if i.seller_sku == sku)
+                )
+        return await real(self, sku)
+
+    with pytest.MonkeyPatch.context() as other:
+        other.setattr(FamilySteps, "before", late)
+        assert await _run(job_id) == "retry"
+    assert line.count() == dict.fromkeys(one.skus[:2], 1) and _outcomes(amz, one.made) == OPEN
+    assert await _run(job_id) == "ended"
+    assert line.count() == one.once(taken)
+    _waits(amz, job_id, one, taken, answered=4)
+
+
 # ---- a change with no answer ----
 
 
@@ -729,7 +807,9 @@ async def test_a_newer_version_closes_the_older_send_from_its_items(
     assert await _run(await _start(api, amz, newer)) == "ended"
     assert _outcomes(amz, newer)[0] == (1, "create", "partially_accepted", "API_REJECTED_PARTIAL")
     assert line.count() == dict.fromkeys(one.skus[:2], 1)  # nothing of the older version
-    assert _outcomes(amz, newer)[1][1] == "update"
+    assert _outcomes(amz, newer)[1] == (1, "update", "partially_accepted", "API_REJECTED_PARTIAL")
+    assert line.count("PATCH") == one.once()
+    assert _refused_paths(amz, one) == {sku: {"listing"} for sku in one.sizes[1:]}  # not found
 
 
 @pytest.mark.parametrize("there", [True, False])

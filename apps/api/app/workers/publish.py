@@ -1705,12 +1705,18 @@ def _steps(
     per_sku: Mapping[str, Sequence[str]] | None,
     whole: frozenset[str],
     kept: Mapping[str, ItemAnswer] | None = None,
+    ours: frozenset[str] = frozenset(),
 ) -> FamilySteps:
+    """`ours`: the SKUs that are Kuinn's when a read finds them (`Unanswered.ours`)."""
     paths = per_sku or _fields_for(item)
     plan: Plan = {sku: None if sku in whole else paths[sku] for sku in paths}
 
     async def look(sku: str) -> bool:
-        return await _look(ctx, adapter, item, sku)
+        there = await _look(ctx, adapter, item, sku)
+        if there and sku not in ours:
+            # the row stays `pending` and uncounted: a later publish reads again
+            raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, sku)
+        return there
 
     async def check(sku: str) -> None:
         try:
@@ -1797,16 +1803,14 @@ async def _resume_family(
     )
     per_sku = None if file.paths is None else dict(file.paths)
     own = row.job_id == ctx.job_run_id
-    family = _steps(ctx, prep, adapter, item, row.id, per_sku, file.whole, answers)
+    ours = (await _unanswered(ctx, prep, by_item=True)).ours
+    family = _steps(ctx, prep, adapter, item, row.id, per_sku, file.whole, answers, ours)
     try:
         for unit in item.units():
             sku = unit.seller_sku
             if sku not in family.later:
                 continue
-            if await _look(ctx, adapter, item, sku):
-                if sku not in file.ours:
-                    # the row stays `pending` and uncounted: a later publish reads again
-                    raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, sku)
+            if await family.look(sku):
                 await family.found(sku)
             elif unit.item_role == "parent":
                 if family.age(sku) < MARK_WAIT_S:
@@ -1848,12 +1852,13 @@ async def _settle_family(
     """`_settle_sent` for a family: closed when every item has an answer or is found and Kuinn's.
     An item that was never tried waits for a person."""
     per_sku = None if file.paths is None else dict(file.paths)
-    family = _steps(ctx, prep, adapter, item, row.id, per_sku, file.whole, answers)
+    ours = (await _unanswered(ctx, prep, by_item=True)).ours
+    family = _steps(ctx, prep, adapter, item, row.id, per_sku, file.whole, answers, ours)
     if set(family.plan) - set(family.answered) - family.later:
         raise _not_shown_yet()
     try:
         for sku in sorted(family.later):
-            if sku not in file.ours or not await _look(ctx, adapter, item, sku):
+            if sku not in ours or not await family.look(sku):
                 raise _not_shown_yet()
             await family.found(sku)
     except AdapterError as exc:
@@ -1888,6 +1893,7 @@ async def _close_older_family(
     if file is None and not any(one.mark_age_s is not None for one in answers.values()):
         return False
     file = file or UNREADABLE
+    ours = (await _unanswered(ctx, prep, by_item=True)).ours
     item = _adapter_listing(
         prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
     )
@@ -1909,7 +1915,7 @@ async def _close_older_family(
                 there = (await _shown(adapter, item, [sku]))[sku]
             except AdapterError as exc:
                 raise _read_later(ctx, exc) from None
-            if there and sku in file.ours:
+            if there and sku in ours:
                 results.append(shown_item(unit, paths[sku]))
                 continue
             if not there and (kept.mark_age_s or 0.0) < MARK_WAIT_S:

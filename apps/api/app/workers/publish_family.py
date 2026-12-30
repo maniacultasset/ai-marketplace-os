@@ -120,10 +120,11 @@ class FamilySteps:
         kept: Mapping[str, ItemAnswer] | None = None,
     ) -> None:
         """`paths`: every path each item answers for, a whole one too. `look`: whether the
-        marketplace has a SKU now. `check`: the rule of a SKU never sent, asked again; it raises.
+        marketplace has a SKU now; it raises when it has one that is not Kuinn's. `check`: the
+        rule of a SKU never sent, asked again; it raises.
         `kept`: what earlier runs of this send left, by SKU."""
         self._ctx, self._user, self._send = ctx, user_id, send_id
-        self._hold, self._look, self._check = hold, look, check
+        self._hold, self.look, self._check = hold, look, check
         self._name, self._began, self._now = name, began, clock()
         self._units = {u.seller_sku: u for u in item.units() if u.seller_sku in plan}
         self._paths = {sku: tuple(paths[sku]) for sku in self._units}
@@ -148,7 +149,7 @@ class FamilySteps:
     async def before(self, seller_sku: str) -> ItemResult | Step:
         self._in_time()
         if seller_sku in self.later:
-            if await self._look(seller_sku):
+            if await self.look(seller_sku):
                 return await self.found(seller_sku)
             if self.age(seller_sku) >= MARK_WAIT_S:
                 return "not_shown"

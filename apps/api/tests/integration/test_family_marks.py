@@ -5,14 +5,17 @@ Kuinn's own note, so no answer of the API shows it."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from sqlalchemy import text
 
+from . import factories as f
 from .conftest import LOCAL_HOSTS
 from .failure_support import RETRYABLE_CODE, AmzWorld, amz
 from .publish_support import approved, retry
@@ -137,6 +140,32 @@ def _fields(body: Any) -> Iterator[str]:
             yield from _fields(one)
 
 
+async def _read_all(amz: AmzWorld, made: Made) -> None:
+    """Kuinn's newest read of the listing shows every item as the first send had it."""
+    from app.adapters.storage import get_storage, submissions_bucket
+
+    key = amz.pub.submissions(made.listing_id)[0]["payload_storage_key"]
+    body = json.loads(await get_storage().get(submissions_bucket(), key))
+    amz.pub.conn.execute(
+        "UPDATE listings SET marketplace_state = 'live', live_version_id = approved_version_id, "
+        "live_confirmed_at = now(), last_synced_at = now() WHERE id = %s",
+        [made.listing_id],
+    )
+    at = datetime.now(UTC) + timedelta(minutes=1)
+    for sku, item in body["sent"]["items"].items():
+        f.listing_snapshot(
+            amz.pub.conn,
+            amz.world.tenant("acme"),
+            amz.pub.accounts["acme"],
+            listing_id=made.listing_id,
+            seller_sku=sku,
+            product_type="KURTA",
+            attributes=item["attributes"],
+            created_at=at,
+            fetched_at=at,
+        )
+
+
 async def test_no_answer_of_the_api_shows_a_mark(
     api: httpx.AsyncClient, amz: AmzWorld, wire: Wire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -174,14 +203,14 @@ async def test_no_answer_of_the_api_shows_a_mark(
             seen[url] = set(_fields(got.json()))
         return seen
 
-    seen = await look()
-    assert "content.title" in seen[urls[1]]
-    assert not [url for url, fields in seen.items() if "request" in fields]
     async with _uow(amz) as uow:
         sends = (await uow.submissions.sends_of([made.listing_id]))[made.listing_id]
         refused = await refused_fields(uow, sends)
-    told = {f for fields in refused.values() for f in fields}
+    told = {one for fields in refused.values() for one in fields}
     assert "content.title" in told and "request" not in told
+    seen = await look()
+    assert "content.title" in seen[urls[1]]
+    assert not [url for url, fields in seen.items() if "request" in fields]
 
     # "retry the refused fields" takes the refused field, and nothing of the marks
     again = await retry(api, amz.pub, made)
@@ -189,4 +218,11 @@ async def test_no_answer_of_the_api_shows_a_mark(
     amz.state.spapi_issues.clear()
     await _run(again.json()["job_id"])
     assert amz.pub.submissions(made.listing_id)[-1]["field_paths"] == ["content.title"]
-    assert not [url for url, fields in (await look()).items() if "request" in fields]
+
+    # both sends beside a read of every item: the comparison is there, with no mark in it
+    await _read_all(amz, made)
+    seen = await look()
+    assert not [url for url, fields in seen.items() if "request" in fields]
+    sent = (await api.get(urls[3], headers=headers)).json()
+    assert sent["state"] == "compared" and len(sent["items"]) == len(kids)
+    assert "content.title" in seen[urls[3]]
