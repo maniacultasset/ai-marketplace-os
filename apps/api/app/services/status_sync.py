@@ -25,7 +25,10 @@ invariant 9). No I/O.
   `inactive` too, with or without a product page, and takes that same path: the seller acts next
   and Kuinn keeps reading. In a family that holds unless a child is live or still waiting; beside
   a rejected, inactive or removed child it neither stops the reads nor starts a resend (such a
-  family waited before);
+  family waited before). A family whose main item is refused, as a whole or for one field, while
+  its sizes only wait is told so at the fourth counted read (`PARENT_POLLS`), as a rejected one:
+  no size sells without it. Not sooner, since nothing reads the listing after that move and its
+  sizes may still go on sale; the error itself is told at the first read;
   still processing → a counted poll, and after the 9th one a day: the listing stays published and
   its submission accepted, for as long as the marketplace says nothing against it. On
   `failed/publish_partial` (D7) only the
@@ -177,6 +180,24 @@ def _item_state(read: ItemRead, previous: str | None, *, published: bool) -> str
     return read.state
 
 
+PARENT_POLLS: Final = 3
+"""The counted polls a family waits for its sizes when its main item is refused: about an hour."""
+
+
+def refused_parent(reads: Sequence[ItemRead]) -> bool:
+    """The marketplace refuses the main item of a family, as a whole or for one field."""
+    return any(r.parent and (r.state == "rejected" or field_error(r)) for r in reads)
+
+
+def only_parent_refused(listing: Any, items: Sequence[Any]) -> bool:
+    """A family that ended as refused for its main item alone (`_decide`). Its sizes may still go on
+    sale, so only a person sends it again (`resolution.run`)."""
+    if (listing.status, listing.status_reason) != ("failed", "marketplace_rejected"):
+        return False
+    sizes = [i.marketplace_state for i in items if i.item_role != "parent"]
+    return 0 < len(sizes) < len(items) and set(sizes) <= WAITING
+
+
 def _waits(current_state: str, states: Sequence[str]) -> bool:
     """Do these stored states of the sizes to be sold say that a second look is due? Only a held
     decision leaves a published listing on sale with no size on sale, or with every size removed."""
@@ -285,6 +306,8 @@ def _decide(
     considered = [r for r in reads if not r.parent] or list(reads)
     if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
         return _not_buyable(items, current_state, poll_count)
+    if poll_count >= PARENT_POLLS and set(states) <= WAITING and refused_parent(reads):
+        agg = "rejected"
     if agg == "rejected" and _needs_permission(reads):
         return SyncDecision(
             items,

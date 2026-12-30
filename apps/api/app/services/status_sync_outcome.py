@@ -55,6 +55,7 @@ from app.services.status_sync import (
     ItemRead,
     SyncDecision,
     next_slot,
+    refused_parent,
     spread,
     sync_decision,
     waits_for_second_look,
@@ -365,12 +366,16 @@ async def apply_sync(
     await _settle(uow, listing, decision, merged)
     # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
     found = all(r.state is not None for r in reads)
-    # so are those of a size it refuses while the others of its family still wait (`adds_sizes`):
+    # so are those of an item it refuses while the others of its family still wait (`adds_sizes`):
     # the send ends only with the last of them, and an open issue keeps the job it was first told by
     a_size = (
         len(rows) > 1
         and adds_sizes(listing.marketplace)
-        and "rejected" in {decision.items.get(r.seller_sku) for r in reads if r.state is not None}
+        and (
+            refused_parent(reads)
+            or "rejected"
+            in {decision.items.get(r.seller_sku) for r in reads if r.state is not None}
+        )
     )
     refuses = decision.submission_to == "rejected" or a_size
     refused_send = open_row if refuses else None

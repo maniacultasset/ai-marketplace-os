@@ -24,7 +24,8 @@ own result committed.
      automatic resend (`failed -> publishing` on `auto_resubmit`, runs now, CP-D22), copying the
      previous publish job's requester (T41);
    - `published` (sold with ERROR issues, or not sold for them, CP-D21): no resend; the repairs
-     wait for the next submission of any version.
+     wait for the next submission of any version;
+   - a family refused for its main item alone (`status_sync.only_parent_refused`): the same.
    Only once that job is enqueued are the repaired issues closed `auto_fixed` (CP-D3): a repair
    whose resend is not enqueued leaves its issue open with lane `auto_repair`. A planned repair
    the store refuses (a live repair of the attribute, or the key and rule tried once) is
@@ -108,6 +109,7 @@ from app.services.resolution.plan import (
     seller_answers,
     staff_action,
 )
+from app.services.status_sync import only_parent_refused
 from app.workers.payloads import AutoFixPayload, PublishJobPayload, dump
 
 log = get_logger(__name__)
@@ -928,6 +930,10 @@ async def _resolve(
     automatic = all(s.lane in ("auto_repair", "auto_content", "ai_field", "retry") for s in steps)
     content = any(s.lane in ("auto_content", "ai_field") for s in steps)
     if not steps or not automatic or not (written or content):
+        return ResolutionResult(steps=steps, repairs=tuple(ids.values()), tasks=tasks)
+    if entry == "read" and only_parent_refused(
+        listing, await uow.listing_items.for_listing(listing.id)
+    ):
         return ResolutionResult(steps=steps, repairs=tuple(ids.values()), tasks=tasks)
     if cycles >= MAX_CYCLES:
         await _cap(uow, listing, job)

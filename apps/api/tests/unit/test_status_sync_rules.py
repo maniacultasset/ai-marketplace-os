@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from app.services import status_sync_outcome as sso
 from app.services.issues import dedupe_key
+from app.services.monitoring.inbox import NOT_SHOWN_AFTER
 from app.services.status_sync import (
     DAILY,
     GONE_AFTER,
@@ -18,6 +19,8 @@ from app.services.status_sync import (
     ItemRead,
     aggregate,
     next_slot,
+    only_parent_refused,
+    spread,
     sync_decision,
     waits_for_second_look,
     watched,
@@ -158,12 +161,7 @@ def test_status_sync_decision_inactive() -> None:
 
 def test_status_sync_decision_processing_counts() -> None:
     d = _decide([ItemRead("A", "processing")], polls=3)
-    assert (d.counted, d.poll_count, d.next_in, d.event) == (
-        True,
-        4,
-        timedelta(hours=2),
-        None,
-    )
+    assert (d.counted, d.poll_count, d.next_in, d.event) == (True, 4, timedelta(hours=2), None)
 
 
 def test_status_sync_decision_unseen_stays_processing() -> None:
@@ -176,12 +174,7 @@ def test_status_sync_decision_unseen_stays_processing() -> None:
 def test_status_sync_decision_ninth_wait_is_read_once_a_day(state: Any, polls: int) -> None:
     """Amazon said nothing against it, so nothing is asked and the send stays accepted."""
     d = _decide([ItemRead("A", state)], current=state or "processing", polls=polls)
-    assert (d.event, d.listing_to, d.reason, d.submission_to) == (
-        None,
-        None,
-        None,
-        None,
-    )
+    assert (d.event, d.listing_to, d.reason, d.submission_to) == (None, None, None, None)
     assert (d.marketplace_state, d.poll_count, d.next_in) == (
         state or "processing",
         MAX_POLLS,
@@ -247,12 +240,7 @@ def test_not_buyable_first_read_stays_published() -> None:
         None,
         None,
     )
-    assert (d.counted, d.poll_count, d.next_in, d.not_buyable) == (
-        True,
-        1,
-        next_slot(1),
-        True,
-    )
+    assert (d.counted, d.poll_count, d.next_in, d.not_buyable) == (True, 1, next_slot(1), True)
 
 
 def test_not_buyable_same_state_no_event() -> None:
@@ -329,25 +317,14 @@ def test_plain_inactive_or_removed_still_blocks(read: ItemRead) -> None:
 def test_waiting_read_after_nine_polls_waits_within_check(current: str) -> None:
     # a not-buyable (or later live) listing parked at 9 that then reads processing
     d = _decide(
-        [ItemRead("S1", "processing")],
-        current=current,
-        polls=MAX_POLLS,
-        previous={"S1": current},
+        [ItemRead("S1", "processing")], current=current, polls=MAX_POLLS, previous={"S1": current}
     )
-    assert (d.event, d.listing_to, d.poll_count, d.next_in) == (
-        "sync",
-        None,
-        MAX_POLLS,
-        DAILY,
-    )
+    assert (d.event, d.listing_to, d.poll_count, d.next_in) == ("sync", None, MAX_POLLS, DAILY)
 
 
 def test_partial_after_nine_polls_stays_within_check() -> None:
     d = _decide(
-        [ItemRead("S1", "processing")],
-        status="failed",
-        reason="publish_partial",
-        polls=MAX_POLLS,
+        [ItemRead("S1", "processing")], status="failed", reason="publish_partial", polls=MAX_POLLS
     )
     assert (d.poll_count, d.next_in) == (MAX_POLLS, DAILY)
 
@@ -386,29 +363,16 @@ def _fe(sku: str = "S1", state: str = "processing", **over: Any) -> ItemRead:
 
 
 @pytest.mark.parametrize("external_id", ["B0X", None])
-def test_field_error_not_sold_reads_inactive_and_keeps_syncing(
-    external_id: str | None,
-) -> None:
+def test_field_error_not_sold_reads_inactive_and_keeps_syncing(external_id: str | None) -> None:
     d = _decide([ItemRead("S1", "processing", external_id=external_id, not_buyable=True)])
-    assert (
-        d.marketplace_state,
-        d.items["S1"],
-        d.event,
-        d.listing_to,
-        d.submission_to,
-    ) == (
+    assert (d.marketplace_state, d.items["S1"], d.event, d.listing_to, d.submission_to) == (
         "inactive",
         "inactive",
         "sync",
         None,
         None,
     )
-    assert (d.counted, d.poll_count, d.next_in, d.not_buyable) == (
-        True,
-        1,
-        next_slot(1),
-        True,
-    )
+    assert (d.counted, d.poll_count, d.next_in, d.not_buyable) == (True, 1, next_slot(1), True)
 
 
 @pytest.mark.parametrize("polls", [MAX_POLLS - 1, MAX_POLLS])
@@ -431,11 +395,7 @@ def test_field_error_child_beside_a_stopped_child_keeps_syncing(
 ) -> None:
     """Such a family waited (`processing`) before; it must not stop or be sent again by itself."""
     d = _decide([_fe("S1"), other], previous={"S2": "live"})
-    assert (d.marketplace_state, d.listing_to, d.submission_to) == (
-        "inactive",
-        None,
-        None,
-    )
+    assert (d.marketplace_state, d.listing_to, d.submission_to) == ("inactive", None, None)
     assert d.next_in is not None and d.not_buyable
     assert d.items == {"S1": "inactive", "S2": state}
 
@@ -453,13 +413,7 @@ def test_field_error_child_beside_a_waiting_or_live_child() -> None:
 
 def test_field_error_on_a_partly_sent_listing_is_as_before() -> None:
     """`failed/publish_partial`: a new marketplace state would allow the same version again."""
-    d = _decide(
-        [_fe()],
-        status="failed",
-        reason="publish_partial",
-        current="processing",
-        polls=2,
-    )
+    d = _decide([_fe()], status="failed", reason="publish_partial", current="processing", polls=2)
     assert (d.marketplace_state, d.items["S1"], d.counted, d.poll_count) == (
         "processing",
         "processing",
@@ -615,8 +569,7 @@ async def test_a_watched_read_only_closes_amazon_rows_when_all_is_good(
 
 
 @pytest.mark.parametrize(
-    ("states", "closes"),
-    [(["live", "live"], True), (["live", None], False), ([None], False)],
+    ("states", "closes"), [(["live", "live"], True), (["live", None], False), ([None], False)]
 )
 async def test_a_not_found_read_closes_no_amazon_row(
     monkeypatch: pytest.MonkeyPatch, states: list[str | None], closes: bool
@@ -688,12 +641,7 @@ BLOCKED = ("blocked", "marketplace_action_required", "marketplace_action_require
 
 def _held(d: Any, *, current: str = "live", polls: int = 0) -> None:
     """Nothing of the listing moves; only its items and the next look are written."""
-    assert (d.listing_to, d.event, d.reason, d.submission_to) == (
-        None,
-        None,
-        None,
-        None,
-    )
+    assert (d.listing_to, d.event, d.reason, d.submission_to) == (None, None, None, None)
     assert (d.marketplace_state, d.poll_count, d.counted, d.stamp_live) == (
         current,
         polls,
@@ -716,16 +664,12 @@ def test_one_not_found_does_not_stop_a_live_listing(polls: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("ago", "left"),
-    [(timedelta(minutes=5), 355), (GONE_AFTER - timedelta(seconds=1), 61)],
+    ("ago", "left"), [(timedelta(minutes=5), 355), (GONE_AFTER - timedelta(seconds=1), 61)]
 )
 def test_a_look_soon_after_the_first_is_not_the_second_one(ago: timedelta, left: int) -> None:
     """Somebody pressed Check status now: the planned second look keeps its time."""
     d = _decide(
-        [ItemRead("A", None)],
-        previous={"A": "removed"},
-        current="live",
-        missing_for={"A": ago},
+        [ItemRead("A", None)], previous={"A": "removed"}, current="live", missing_for={"A": ago}
     )
     _held(d)
     assert d.items == {"A": "removed"}
@@ -735,17 +679,10 @@ def test_a_look_soon_after_the_first_is_not_the_second_one(ago: timedelta, left:
 @pytest.mark.parametrize("ago", [GONE_AFTER, LATER, timedelta(days=3)])
 def test_the_second_not_found_ends_as_before(ago: timedelta) -> None:
     d = _decide(
-        [ItemRead("A", None)],
-        previous={"A": "removed"},
-        current="live",
-        missing_for={"A": ago},
+        [ItemRead("A", None)], previous={"A": "removed"}, current="live", missing_for={"A": ago}
     )
     assert (d.listing_to, d.reason, d.event) == BLOCKED
-    assert (d.marketplace_state, d.items, d.submission_to) == (
-        "removed",
-        {"A": "removed"},
-        "error",
-    )
+    assert (d.marketplace_state, d.items, d.submission_to) == ("removed", {"A": "removed"}, "error")
     assert d.next_in is None
 
 
@@ -776,10 +713,7 @@ def test_an_item_never_seen_live_waits_as_before() -> None:
 
 
 def _family(**states: str | None) -> list[ItemRead]:
-    return [
-        ItemRead("P", "processing", parent=True),
-        *(ItemRead(k, v) for k, v in states.items()),
-    ]
+    return [ItemRead("P", "processing", parent=True), *(ItemRead(k, v) for k, v in states.items())]
 
 
 def test_one_size_missing_beside_a_live_one_is_as_before() -> None:
@@ -797,10 +731,7 @@ def test_one_size_missing_beside_a_live_one_is_as_before() -> None:
         current="partially_live",
         missing_for={"S": timedelta(days=1)},
     )
-    assert (again.marketplace_state, again.items["S"]) == (
-        "partially_live",
-        "processing",
-    )
+    assert (again.marketplace_state, again.items["S"]) == ("partially_live", "processing")
 
 
 def test_all_sizes_missing_wait_and_then_stop() -> None:
@@ -868,10 +799,7 @@ def test_a_missing_size_beside_one_that_is_not_sold(other: ItemRead, end: tuple[
     _held(first, current="partially_live")
     assert first.items == {"S": "removed", "M": other.state}
     second = _decide(
-        reads,
-        previous=dict(first.items),
-        current="partially_live",
-        missing_for={"S": LATER},
+        reads, previous=dict(first.items), current="partially_live", missing_for={"S": LATER}
     )
     assert (second.listing_to, second.marketplace_state) == end
 
@@ -901,11 +829,7 @@ def test_a_size_still_worked_on_never_stops_by_one_miss() -> None:
     previous = {"S": "live", "M": "processing"}
     for polls, count in ((2, 3), (MAX_POLLS, MAX_POLLS)):
         d = _decide(reads, previous=previous, current="partially_live", polls=polls)
-        assert (d.marketplace_state, d.poll_count, d.listing_to) == (
-            "processing",
-            count,
-            None,
-        )
+        assert (d.marketplace_state, d.poll_count, d.listing_to) == ("processing", count, None)
         assert d.submission_to is None
         assert d.next_in == (next_slot(count) or DAILY)
 
@@ -967,15 +891,10 @@ def test_a_first_miss_only_ever_defers_a_stop(
 
 
 def _first_stop(
-    sizes: list[list[str | None]],
-    polls: int,
-    *,
-    second_look: bool,
-    current: str = "live",
+    sizes: list[list[str | None]], polls: int, *, second_look: bool, current: str = "live"
 ) -> int | None:
     """The read that ends a listing whose sizes were live, over a history of reads at the planned
-    times. What the hooks read from the stored rows must say the same as the decision.
-    """
+    times. What the hooks read from the stored rows must say the same as the decision."""
     previous = {str(n): "live" for n in range(len(sizes[0]))}
     since: dict[str, timedelta] = {}
     clock = timedelta(0)
@@ -1114,12 +1033,7 @@ async def test_the_sync_reads_the_first_miss_from_the_item(
     async def nothing(*args: Any, **kw: Any) -> None:
         return None
 
-    for name in (
-        "_settle",
-        "_category_signal",
-        "close_marketplace_row",
-        "_sync_read_issues",
-    ):
+    for name in ("_settle", "_category_signal", "close_marketplace_row", "_sync_read_issues"):
         monkeypatch.setattr(sso, name, nothing)
     now = datetime(2020, 1, 1, tzinfo=UTC)  # not the clock of this machine
     store = _Store(state, None if ago is None else now - ago, now)
@@ -1161,11 +1075,7 @@ def _style(parent: str | None, *sizes: str | None, **main: Any) -> list[ItemRead
 def test_a_size_never_made_is_not_processing(state: str) -> None:
     reads = _style("processing", "processing", None)
     previous = {"P": "processing", "A": "processing", "B": state}
-    now: dict[str, Any] = {
-        "status": "failed",
-        "reason": "publish_partial",
-        "previous": previous,
-    }
+    now: dict[str, Any] = {"status": "failed", "reason": "publish_partial", "previous": previous}
     kept = _decide(reads, never_made={"B"}, **now)
     assert kept.items == {"P": "processing", "A": "processing", "B": state}
     today = _decide(reads, **now)  # an item the marketplace took: it may still show up
@@ -1179,3 +1089,80 @@ def test_a_size_never_made_is_not_processing(state: str) -> None:
 def test_a_size_never_made_that_is_shown_reads_as_it_is() -> None:
     d = _decide(_style("live", "live", "live"), previous={"B": "rejected"}, never_made={"B"})
     assert d.items["B"] == "live" and d.marketplace_state == "live"
+
+
+REFUSED_MAIN: list[tuple[str, dict[str, Any]]] = [
+    ("rejected", {}),
+    ("processing", {"not_buyable": True}),
+]
+
+
+@pytest.mark.parametrize(("state", "main"), REFUSED_MAIN)
+def test_a_refused_parent_waits_for_its_sizes(state: str, main: dict[str, Any]) -> None:
+    for polls in range(3):
+        d = _decide(_style(state, "processing", None, **main), polls=polls)
+        assert (d.listing_to, d.marketplace_state, d.poll_count) == (None, "processing", polls + 1)
+
+
+@pytest.mark.parametrize(("state", "main"), REFUSED_MAIN)
+def test_a_refused_parent_is_told_after_an_hour(state: str, main: dict[str, Any]) -> None:
+    for polls in (3, MAX_POLLS):
+        d = _decide(_style(state, "processing", None, **main), polls=polls)
+        assert (d.listing_to, d.reason, d.submission_to) == (
+            "failed",
+            "marketplace_rejected",
+            "rejected",
+        )
+    error = _read_error(ErrorCode.ACCOUNT_PERMISSION_DENIED)
+    d = _decide(_style(state, "processing", errors=(error,), **main), polls=3)
+    assert (d.listing_to, d.reason) == ("blocked", "marketplace_action_required")
+
+
+@pytest.mark.parametrize("size", ["live", "inactive", "rejected"])
+@pytest.mark.parametrize(("state", "main"), REFUSED_MAIN)
+def test_a_refused_parent_adds_nothing_to_what_its_sizes_say(
+    state: str, main: dict[str, Any], size: str
+) -> None:
+    sizes = (size, "processing" if size == "live" else size)
+    with_it = _decide(_style(state, *sizes, **main), polls=5)
+    without = _decide(_style("processing", *sizes), polls=5)
+    assert (with_it.listing_to, with_it.marketplace_state, with_it.next_in) == (
+        without.listing_to,
+        without.marketplace_state,
+        without.next_in,
+    )
+
+
+def test_a_parent_not_found_is_no_refusal() -> None:
+    assert _decide(_style(None, "processing", None), polls=5).listing_to is None
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "sizes", "alone"),
+    [
+        ("failed", "marketplace_rejected", ["processing", "processing"], True),
+        ("failed", "marketplace_rejected", ["rejected", "processing"], False),
+        ("failed", "marketplace_rejected", ["rejected", "rejected"], False),
+        ("failed", "publish_partial", ["processing", "processing"], False),
+        ("published", None, ["processing", "processing"], False),
+    ],
+)
+def test_no_step_starts_by_itself_for_a_refused_parent_alone(
+    state: str, reason: str | None, sizes: list[str], alone: bool
+) -> None:
+    listing = SimpleNamespace(status=state, status_reason=reason)
+    items = [
+        SimpleNamespace(item_role="parent", marketplace_state="rejected"),
+        *(SimpleNamespace(item_role="child", marketplace_state=one) for one in sizes),
+    ]
+    assert only_parent_refused(listing, items) is alone
+    single = SimpleNamespace(item_role="standalone", marketplace_state="processing")
+    assert not only_parent_refused(listing, [single])
+
+
+def test_a_read_comes_a_day_after_the_send_never_just_before_it() -> None:
+    """What was not shown for a day is told by the read at 24 hours, not the one 2 days later."""
+    for rand in (0.0, 0.5, 0.999):
+        slots = [spread(next_slot(n) or DAILY, rand) for n in range(8)]
+        assert sum(slots, timedelta()) >= NOT_SHOWN_AFTER
+        assert sum(slots, timedelta()) < NOT_SHOWN_AFTER + timedelta(hours=2)
