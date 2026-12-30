@@ -43,9 +43,22 @@ taken up again is sent, each SKU of the send that the marketplace never accepted
 once (`_require_skus`; an adopted listing's SKU always, and nothing is sent when it is gone).
 Found: the seller already has it, so nothing is sent and no attempt counts. Not found: it is sent,
 and the snapshot notes it (`not_there`); only the retry of a whole item the marketplace never took
-is not sent where an update cannot make it (`makes_missing`). No usable answer: the job is retried with no row. With no
-answer to a `create`, a SKU found later is Kuinn's only when that note names it; a send from before
-the note has none, so its item is never claimed and never sent again.
+is not sent where an update cannot make it (`makes_missing`) and the items do not go one by one. No
+usable answer: the job is retried with no row. With no answer to a `create`, a SKU found later is
+Kuinn's only when that note names it; a send from before the note has none, so its item is never
+claimed and never sent again.
+
+**A family item by item** (`workers.publish_family`): where the marketplace takes one item per
+call, a family's snapshot has `steps`, and every item keeps a mark before its write and its answer
+after it. A run that takes up such a row goes on from there (`_resume_family`), for this job or a
+person's next one, on the same row: an answered item is not sent again, one that was never tried
+is read and sent, and one with no answer is read, and only a change of it goes out once more. A
+row closes only with a verdict for every planned item. A single product has none of this.
+
+**An item it never took** (`_adding`): once a part of a family was accepted, every item that never
+was goes out whole in the next send, whatever that send is about, and the others as the change they
+would get anyway. Such a send is a `patch` with `listing` among the paths of the new items, and its
+snapshot names them (`whole`). One that is there by now, and Kuinn's, gets all of it as a change.
 
 **Adopted listings** (v2-5 W2-A; PLAN D6, CD5, CD14; approval A4): a listing whose root version
 came from a marketplace import (Kuinn did not create it) is read as such in step 1, with no switch
@@ -79,8 +92,9 @@ import dataclasses
 import hashlib
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -107,6 +121,7 @@ from app.adapters.base import (
     submitted_fields,
     whole_item,
 )
+from app.adapters.family import CLOSED_ONLY, Plan, failed_item, not_applied, taken
 from app.adapters.registry import family_has_parent, repairer, sent_record, unsent_identifiers
 from app.adapters.storage import (
     StorageNotFound,
@@ -121,16 +136,30 @@ from app.core.flags import PAUSED_REASON, publish_enabled, publishing_paused_rep
 from app.core.logging import get_logger
 from app.core.resolved_facts import listing_facts_digest
 from app.repositories.listings import JobActor, PreviewSource, SourceVersion
-from app.repositories.submissions import NewItem, NewSubmission
+from app.repositories.submissions import ItemAnswer, NewItem, NewSubmission, UnansweredItem
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import public_images
 from app.services.adapter_input import FamilyFacts, build_adapter_listing, canonical_listing
 from app.services.adopted_checks import adopted_passed
+from app.services.issues import adapter_source
 from app.services.listing_health.adopt import is_adopted
 from app.services.product_type_schema import current_schemas
 from app.services.publish import missing_mrp
-from app.services.publish_ledger import Decision, ErrorKind, route_error, route_result
-from app.services.publish_outcome import AttemptCtx, apply_decision, refusal_report, revalidate
+from app.services.publish_ledger import (
+    Decision,
+    ErrorKind,
+    item_rows,
+    route_error,
+    route_result,
+)
+from app.services.publish_outcome import (
+    BARCODE_PATH,
+    AttemptCtx,
+    apply_decision,
+    refusal_report,
+    result_rows,
+    revalidate,
+)
 from app.services.publish_rules import (
     ADOPTED_REMOVAL_MESSAGE,
     PreviousAttempt,
@@ -147,14 +176,25 @@ from app.services.publish_rules import (
 from app.services.repair_input import adapter_repairs
 from app.services.submission_store import (
     BufferedSink,
+    FamilyFile,
+    read_family,
     read_not_there,
     read_sent,
     snapshot_bytes,
     write_raw,
     write_snapshot,
 )
+from app.workers import publish_family
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import PublishJobPayload
+from app.workers.publish_family import (
+    MARK_WAIT_S,
+    FamilySteps,
+    answered_item,
+    shown_item,
+    waits,
+    with_older,
+)
 from app.workers.registry import JobContext, Outcome
 
 log = get_logger(__name__)
@@ -242,6 +282,8 @@ class Prepared:
     # V2 week 2 T66: the only fields a send again of the last version may carry, by seller SKU
     # (`publish_rules.resend_only` of the approved version); empty for any other version
     resend: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # when this run of the job began (`publish_family.TIME_STOP_S`)
+    began: float = field(default_factory=lambda: publish_family.clock())
 
     @property
     def only(self) -> dict[str, tuple[str, ...]] | None:
@@ -522,6 +564,8 @@ class Attempt:
     per_sku: dict[str, tuple[str, ...]] | None
     justification: str | None
     previous_id: uuid.UUID | None
+    adding: frozenset[str] = frozenset()
+    """The items of a family that go out whole beside the changes of the others (`_adding`)."""
 
 
 def _items(source: PreviewSource) -> list[NewItem]:
@@ -744,48 +788,61 @@ async def _send(
 
 
 def _sent_record(
-    marketplace: str, item: AdapterListing, operation: str, per_sku: Any
+    marketplace: str,
+    item: AdapterListing,
+    operation: str,
+    per_sku: Any,
+    whole: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """T60: what this send puts on the marketplace, kept in its private file so the next read can
-    be compared with it. It never stops a send: on an error nothing is recorded, and only the
-    error's class is logged (the message may hold a seller's value)."""
+    be compared with it. `whole`: the new items of a send that is a change of the others. It never
+    stops a send: on an error nothing is recorded, and only the error's class is logged (the message
+    may hold a seller's value)."""
     try:
         fields = None if operation == "create" else _patched(item, per_sku)
-        return sent_record(marketplace, item, operation=operation, fields=fields)
+        return sent_record(marketplace, item, operation=operation, fields=fields, whole=whole)
     except Exception as exc:
         log.warning("publish.sent_not_recorded", error_class=type(exc).__name__)
         return None
 
 
 async def _unsent_barcodes(
-    ctx: JobContext, prep: Prepared, item: AdapterListing
+    ctx: JobContext, prep: Prepared, item: AdapterListing, adding: Collection[str] = ()
 ) -> dict[str, ErrorItem] | None:
     """The barcodes and exemptions changed since the marketplace accepted their item, by SKU: an
-    update never carries them. Judged by the record of the listing's `create` and, where one
-    differs, by the newest read since. None when there is no such record or it cannot be read now:
-    nothing is claimed, and the send goes on."""
+    update never carries them. Judged by the record of the send that made the item (the listing's
+    `create`, or the later one a size of a family was added with) and, where one differs, by the
+    newest read since. None when there is no such record or it cannot be read now: nothing is
+    claimed, and the send goes on. An item of `adding` goes out whole, its barcode with it."""
     listing_id = prep.listing.id
     try:
         async with tenant_uow(ctx.tenant_id) as uow:
             sends = (await uow.submissions.sends_of([listing_id])).get(listing_id, [])
             accepted = await uow.submissions.accepted_skus(listing_id)
-        answered = [
-            s for s in sends if s.operation == "create" and s.outcome not in ("pending", "error")
-        ]
-        sent = await read_sent(get_storage(), answered[-1].payload_key) if answered else None
-        if sent is None:
+        answered = [s for s in sends if s.outcome not in ("pending", "error")]
+        first = max((n for n, s in enumerate(answered) if s.operation == "create"), default=None)
+        if first is None:
             return None
-        taken = {sku: one for sku, one in sent.items() if sku in accepted}
+        made = [answered[first]]
+        if prep.source.product.variation_theme is not None:
+            made += [s for s in answered[first + 1 :] if s.operation == "patch"]
+        taken: dict[str, Any] = {}
+        since: dict[str, datetime | None] = {}
+        for send in made:
+            sent = await read_sent(get_storage(), send.payload_key)
+            if sent is None:
+                return None
+            for sku, one in sent.items():
+                if sku in accepted and sku not in adding and (send is made[0] or "whole" in one):
+                    taken[sku], since[sku] = one, send.responded_at
         found = unsent_identifiers(prep.listing.marketplace, item, taken, {})
-        since = answered[-1].responded_at
-        if found and since is not None:
+        shown: dict[str, Any] = {}
+        for at in {at for sku in found if (at := since[sku]) is not None}:
+            skus = sorted(sku for sku in found if since[sku] == at)
             async with tenant_uow(ctx.tenant_id) as uow:
-                reads = await uow.listing_snapshots.reads_after(
-                    prep.account_id, sorted(found), after=since
-                )
-            shown = {sku: read.attributes for sku, read in reads.items()}
-            found = unsent_identifiers(prep.listing.marketplace, item, taken, shown)
-        return found
+                reads = await uow.listing_snapshots.reads_after(prep.account_id, skus, after=at)
+            shown |= {sku: read.attributes for sku, read in reads.items()}
+        return unsent_identifiers(prep.listing.marketplace, item, taken, shown) if shown else found
     except Exception as exc:
         log.warning("publish.barcode_not_compared", error_class=type(exc).__name__)
         return None
@@ -815,9 +872,18 @@ SKU_NOT_MADE_MESSAGE: Final = (
 )
 
 
+def _name(prep: Prepared) -> str:
+    return str(prep.listing.marketplace).capitalize()
+
+
+def _by_item(prep: Prepared, adapter: MarketplaceAdapter) -> bool:
+    """A family on a marketplace that takes one item per call: its sends keep `steps`."""
+    return prep.source.product.variation_theme is not None and adapter.one_by_one
+
+
 def _sku_stop(prep: Prepared, code: ErrorCode, message: str, sku: str) -> JobFailed:
     log.info("publish.sku_stopped", listing_id=str(prep.listing.id), code=code.value)
-    return _fail(code, message.format(sku=sku, name=prep.listing.marketplace.capitalize()))
+    return _fail(code, message.format(sku=sku, name=_name(prep)))
 
 
 async def _shown(
@@ -841,13 +907,45 @@ async def _accepted_skus(ctx: JobContext, prep: Prepared) -> frozenset[str]:
         return await uow.submissions.accepted_skus(prep.listing.id)
 
 
-async def _unanswered(ctx: JobContext, prep: Prepared) -> tuple[bool, frozenset[str]]:
-    """(a `create` of the listing went out with no answer, the SKUs noted as not there before it)."""
+@dataclass(frozen=True, slots=True)
+class Unanswered:
+    """What earlier sends of the listing left open."""
+
+    whole_send: bool
+    """A `create` went out as one, with no record of its items, and got no answer."""
+    items: tuple[UnansweredItem, ...]
+    ours: frozenset[str]
+    """The SKUs that are Kuinn's when they are there now: such a send noted them as not there."""
+
+
+async def _unanswered(ctx: JobContext, prep: Prepared, *, by_item: bool) -> Unanswered:
+    items: list[UnansweredItem] = []
     async with tenant_uow(ctx.tenant_id) as uow:
         keys = await uow.submissions.unanswered_creates(prep.listing.id)
+        if by_item:
+            items = await uow.submissions.unanswered_items(prep.listing.id)
     storage = get_storage()
-    noted = [await read_not_there(storage, key) for key in keys]
-    return bool(keys), frozenset().union(*noted)
+    ours: set[str] = set()
+    if by_item:
+        # a send with a record of its items answers by it: an item it never came to is not Kuinn's
+        files = {
+            key: await read_family(storage, key)
+            for key in {*keys, *(one.payload_key for one in items)}
+        }
+        keys = [key for key in keys if files[key] is None]
+        # a change makes no item, so only a whole one can still show up
+        items = [
+            one
+            for one in items
+            if (file := files[one.payload_key]) is None or one.seller_sku in file.whole
+        ]
+        for one in items:
+            file = files[one.payload_key]
+            if file is not None and one.seller_sku in file.ours:
+                ours.add(one.seller_sku)
+    for key in keys:
+        ours |= await read_not_there(storage, key)
+    return Unanswered(bool(keys), tuple(items), frozenset(ours))
 
 
 async def _exists_message(ctx: JobContext, prep: Prepared) -> str:
@@ -870,19 +968,30 @@ async def _require_skus(
         accepted = await _accepted_skus(ctx, prep)
         skus = [sku for sku in skus if sku not in accepted]
     shown = await _shown(adapter, item, skus)
-    unanswered, noted = False, frozenset[str]()
-    if any(shown.values()) and not prep.adopted:
-        unanswered, noted = await _unanswered(ctx, prep)
+    by_item = _by_item(prep, adapter)  # then a missing item goes out as a new one
+    left = Unanswered(False, (), frozenset())
+    if (any(shown.values()) or (by_item and shown)) and not prep.adopted:
+        left = await _unanswered(ctx, prep, by_item=by_item)
+    asked = {one.seller_sku for one in left.items}
     for sku, there in shown.items():
-        step = sku_rule(accepted=sku in noted, shown=there, adopted=prep.adopted)
+        step = sku_rule(accepted=sku in left.ours, shown=there, adopted=prep.adopted)
         if step == "stop_exists":
-            message = SKU_UNSURE_MESSAGE if unanswered else await _exists_message(ctx, prep)
+            unsure = left.whole_send or sku in asked
+            message = SKU_UNSURE_MESSAGE if unsure else await _exists_message(ctx, prep)
             raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, message, sku)
         if step == "stop_gone":
             raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_GONE_MESSAGE, sku)
         again = whole_item(sku, (per_sku or {}).get(sku, ()))
-        if again and not there and not adapter.makes_missing:
+        if again and not there and not (adapter.makes_missing or by_item):
             raise _sku_stop(prep, ErrorCode.SUBMISSION_NOT_APPLIED, SKU_NOT_MADE_MESSAGE, sku)
+    for one in left.items:  # an earlier write of it may still land: no other one before that
+        if shown.get(one.seller_sku) is False and one.age_s < MARK_WAIT_S:
+            units = {u.seller_sku: u for u in item.units()}
+            raise waits(
+                _name(prep),
+                one.seller_sku,
+                parent=units[one.seller_sku].item_role == "parent",
+            )
     return tuple(sku for sku, there in shown.items() if not there)
 
 
@@ -907,8 +1016,8 @@ async def _read_sent_skus(
     found = [sku for sku, there in shown.items() if there]
     if not found:
         return False, None
-    _, noted = await _unanswered(ctx, prep)
-    return len(found) == len(shown), next((sku for sku in found if sku not in noted), None)
+    left = await _unanswered(ctx, prep, by_item=_by_item(prep, adapter))
+    return len(found) == len(shown), next((sku for sku in found if sku not in left.ours), None)
 
 
 async def _aclose(adapter: MarketplaceAdapter) -> None:
@@ -1064,6 +1173,31 @@ def _plan_new(ctx: JobContext, prep: Prepared, payload: PublishJobPayload) -> At
     )
 
 
+def _adding(
+    plan: Attempt,
+    item: AdapterListing,
+    accepted: Collection[str],
+    refused: Mapping[str, Sequence[str]],
+) -> Attempt:
+    """`plan` with every item the marketplace never took going out whole; the others keep what
+    they were to send. A change cannot make an item, so it would never be sent any other way.
+
+    A `patch`, never an `update`: the others may send only a part, and what was sent before counts
+    on (`sent_check.last_send`). A new item answers for all it carries, for `listing` and for its
+    older refusals (`refused`), so none of them is left for a later retry. Its barcode is told
+    apart (`FamilySteps.after`): it is no path of a change of the others."""
+    every = _fields_for(item)
+    new = frozenset(every).difference(accepted)
+    if not new:
+        return plan
+    changed = plan.per_sku or every
+    per_sku = {sku: tuple(changed[sku]) for sku in every if sku in changed and sku not in new}
+    for sku in new:
+        own = {*every[sku], "listing", *refused.get(sku, ())} - {BARCODE_PATH}
+        per_sku[sku] = tuple(sorted(own))
+    return dataclasses.replace(plan, operation="patch", per_sku=per_sku, adding=new)
+
+
 def _ctx_for(
     ctx: JobContext,
     prep: Prepared,
@@ -1206,7 +1340,9 @@ async def _publish(
         resent = await _resolve_open(ctx, prep, adapter, sink, urls)
         if resent is not None:
             return resent
+        began = prep.began
         prep = await _read(ctx, payload)  # the row is resolved: plan the next attempt afresh
+        prep.began = began
     prep.trigger = payload.trigger
     module = repairer(prep.listing.marketplace)
     if payload.trigger == "resolution" and module is not None and prep.repairs:
@@ -1216,13 +1352,15 @@ async def _publish(
     snapshot_item = _adapter_listing(
         prep, image_refs={}, idempotency_key="pending", attempt=plan.attempt
     )
+    by_item = _by_item(prep, adapter)
+    if by_item and prep.only is None and plan.operation != "create":
+        accepted = await _accepted_skus(ctx, prep)
+        plan = _adding(plan, snapshot_item, accepted, prep.retry_paths)
     # T60: from an item with its photo links, or its photo slots would be missing
-    record = _sent_record(
-        prep.listing.marketplace,
-        _adapter_listing(prep, image_refs=urls, idempotency_key="pending", attempt=plan.attempt),
-        plan.operation,
-        plan.per_sku,
+    pictured = _adapter_listing(
+        prep, image_refs=urls, idempotency_key="pending", attempt=plan.attempt
     )
+    record = _sent_record(prep.listing.marketplace, pictured, plan.operation, plan.per_sku)
     _require_resend(prep, plan.per_sku, record)
     not_there: tuple[str, ...] = ()
     refused: AdapterError | None = None
@@ -1232,6 +1370,11 @@ async def _publish(
         refused = exc  # the account is refused: the attempt ends as a refused send does
     except AdapterError as exc:
         raise _read_later(ctx, exc) from None
+    whole = _whole_items(snapshot_item, plan, None if refused is not None else not_there)
+    if plan.adding:
+        record = _sent_record(
+            prep.listing.marketplace, pictured, plan.operation, plan.per_sku, whole
+        )
     snapshot = snapshot_bytes(
         snapshot_item,
         operation=plan.operation,
@@ -1239,6 +1382,7 @@ async def _publish(
         image_tags=_image_tags(prep),
         sent=record,
         not_there=not_there,
+        whole=whole if by_item else None,
     )
     digest = hashlib.sha256(snapshot).digest()
     key = submission_key(
@@ -1249,20 +1393,15 @@ async def _publish(
         plan.attempt,
         digest,
     )
-    plan = Attempt(
-        plan.submission_id,
-        plan.attempt,
-        plan.operation,
-        key,
-        plan.per_sku,
-        plan.justification,
-        plan.previous_id,
-    )
+    plan = dataclasses.replace(plan, key=key)
     await _write_ahead(ctx, prep, plan, snapshot)
     item = _adapter_listing(prep, image_refs=urls, idempotency_key=key, attempt=plan.attempt)
+    family: FamilySteps | None = None
+    if by_item:
+        family = _steps(ctx, prep, adapter, item, plan.submission_id, plan.per_sku, whole)
     if refused is not None:
         attempt_ctx = _ctx_for(ctx, prep, plan.submission_id, item, plan.per_sku)
-        return await _on_error(ctx, prep, attempt_ctx, sink, refused, plan.attempt)
+        return await _on_error(ctx, prep, attempt_ctx, sink, refused, plan.attempt, family)
     return await _call(
         ctx,
         prep,
@@ -1273,6 +1412,7 @@ async def _publish(
         plan.operation,
         plan.per_sku,
         plan.attempt,
+        family=family,
     )
 
 
@@ -1288,7 +1428,9 @@ async def _call(
     attempt: int,
     *,
     fence_job: bool = True,
+    family: FamilySteps | None = None,
 ) -> Outcome:
+    """`family`: the row keeps `steps`, so its items go one by one with a record of each."""
     only = prep.only
     if only is not None and (
         operation != "patch"
@@ -1297,16 +1439,26 @@ async def _call(
     ):
         # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
+    adding: Collection[str] = () if family is None else family.adding
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
-    attempt_ctx = dataclasses.replace(attempt_ctx, create=operation == "create")
-    unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item)
+    attempt_ctx = dataclasses.replace(
+        attempt_ctx,
+        create=operation == "create",
+        family=family is not None,
+        adding=bool(adding),
+    )
+    unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item, adding)
     if unsent is not None:
         attempt_ctx = dataclasses.replace(attempt_ctx, unsent=tuple(unsent.values()))
-    await _mark_sent(ctx, prep, submission_id)
+    if family is None or not family.started:
+        await _mark_sent(ctx, prep, submission_id)
     try:
-        result = await _send(adapter, item, operation, per_sku)
+        if family is None:
+            result = await _send(adapter, item, operation, per_sku)
+        else:
+            result = await adapter.send_family(item, family.plan, family)
     except AdapterError as exc:
-        return await _on_error(ctx, prep, attempt_ctx, sink, exc, attempt)
+        return await _on_error(ctx, prep, attempt_ctx, sink, exc, attempt, family)
     except ListingNotFound:
         report = refusal_report(
             ErrorCode.SUBMISSION_NOT_APPLIED,
@@ -1352,6 +1504,7 @@ async def _on_error(
     sink: BufferedSink,
     exc: AdapterError,
     attempt: int,
+    family: FamilySteps | None = None,
 ) -> Outcome:
     kind = _kind_of(exc)
     log.info(
@@ -1368,7 +1521,9 @@ async def _on_error(
     attempt_ctx = await _with_raw(ctx, attempt_ctx, sink)
     code = decision.error_code or ErrorCode.RATE_LIMITED
     row = prep.open_row
-    if (
+    if family is not None:
+        attempt_ctx, decision = _closed(attempt_ctx, decision, family, exc.report.errors[0])
+    elif (
         row is not None
         and row.id == attempt_ctx.submission_id
         and row.operation == "create"
@@ -1381,6 +1536,19 @@ async def _on_error(
         await _resolve_error_now(ctx, prep, attempt_ctx, decision)
         raise RetryableJobError(code)
     return _finish(attempt_ctx, decision)
+
+
+def _closed(
+    attempt_ctx: AttemptCtx, decision: Decision, family: FamilySteps, reason: ErrorItem
+) -> tuple[AttemptCtx, Decision]:
+    """`decision` of a family's send that ends before its last item: with what every planned item
+    has, so the next send takes exactly the ones with no answer."""
+    rows, _states = item_rows(family.closed(reason))
+    _rows, states = item_rows(family.answered.values())
+    return (
+        dataclasses.replace(attempt_ctx, family=True),
+        dataclasses.replace(decision, field_rows=rows, items=states),
+    )
 
 
 def _found_applied(ctx: JobContext, attempt_ctx: AttemptCtx) -> Outcome:
@@ -1397,23 +1565,33 @@ def _found_applied(ctx: JobContext, attempt_ctx: AttemptCtx) -> Outcome:
 
 async def _settle_sent(ctx: JobContext, prep: Prepared, adapter: MarketplaceAdapter) -> Outcome:
     """The whole of a `trigger = "read"` job: the first send that had no answer is `accepted` when
-    the marketplace has every SKU of it. Anything else ends the job with the row still `pending`,
-    for the next look or a person. Nothing is sent from here."""
+    the marketplace has every SKU of it, and one of a family ends with what each item has. Anything
+    else ends the job with the row still `pending`, for the next look or a person. Nothing is sent
+    from here."""
     row = prep.open_row
     if (
         row is not None
         and row.listing_version_id == prep.version_id
-        and row.operation == "create"
+        and row.operation in ("create", "patch")
         and row.sent_at is not None
     ):
         item = _adapter_listing(
             prep, image_refs={}, idempotency_key=row.idempotency_key, attempt=row.attempt
         )
-        found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
+        kept = await _kept(ctx, prep, adapter, row)
+        if kept is not None:
+            return await _settle_family(ctx, prep, adapter, item, row, *kept)
+        found, unsure = False, None
+        if row.operation == "create":  # a change says nothing by being there
+            found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
         if found and unsure is None:
             own = row.job_id == ctx.job_run_id
             return _found_applied(ctx, _ctx_for(ctx, prep, row.id, item, None, fence_job=own))
-    raise _fail(ErrorCode.SUBMISSION_NOT_APPLIED, "The marketplace does not show this send yet.")
+    raise _not_shown_yet()
+
+
+def _not_shown_yet() -> JobFailed:
+    return _fail(ErrorCode.SUBMISSION_NOT_APPLIED, "The marketplace does not show this send yet.")
 
 
 async def _resolve_open(
@@ -1432,6 +1610,9 @@ async def _resolve_open(
     if row.listing_version_id != prep.version_id:
         await _resolve_foreign(ctx, prep, adapter, urls, row)
         return None
+    kept = await _kept(ctx, prep, adapter, row)
+    if kept is not None:
+        return await _resume_family(ctx, prep, adapter, sink, urls, row, *kept)
     per_sku: dict[str, tuple[str, ...]] | None = None
     if row.operation == "patch":
         async with tenant_uow(ctx.tenant_id) as uow:
@@ -1474,7 +1655,20 @@ async def _resolve_open(
             row.attempt,
             fence_job=own,
         )
-    # an ended job's row that was not applied: SUBMISSION_NOT_APPLIED, then attempt n+1
+    recorded = per_sku if prep.only is None else _only_recorded(prep, prep.only, per_sku)
+    return await _not_applied(ctx, prep, row, item, recorded)
+
+
+async def _not_applied(
+    ctx: JobContext,
+    prep: Prepared,
+    row: Any,
+    item: AdapterListing,
+    recorded: Mapping[str, Sequence[str]] | None,
+    family: FamilySteps | None = None,
+) -> Outcome | None:
+    """A row that was not applied becomes `error SUBMISSION_NOT_APPLIED`; None: attempt n+1
+    follows. `recorded`: the paths it answers for."""
     report = refusal_report(
         ErrorCode.SUBMISSION_NOT_APPLIED,
         "listing",
@@ -1482,15 +1676,18 @@ async def _resolve_open(
         attempt=row.attempt,
     ).model_copy(update={"retryable": True})
     async with tenant_uow(ctx.tenant_id, user_id=prep.created_by) as uow:
+        if family is not None:
+            await _hold(ctx, uow)
         await uow.submissions.resolve(
             row.id,
             outcome="error",
             error_code=ErrorCode.SUBMISSION_NOT_APPLIED.value,
             report=report.model_dump(mode="json"),
         )
+        if family is not None:
+            await _add_rows(uow, row, family.closed(report.errors[0]))
     log.info("publish.read_not_applied", job_run_id=str(ctx.job_run_id), attempt=row.attempt)
     if row.attempt >= MAX_SUBMISSIONS:
-        recorded = per_sku if prep.only is None else _only_recorded(prep, prep.only, per_sku)
         attempt_ctx = _ctx_for(ctx, prep, row.id, item, recorded, fence_job=False)
         decision = Decision(
             outcome="error",
@@ -1518,6 +1715,8 @@ async def _resolve_foreign(
     listing (the next attempt 1's write-ahead supersedes it); anything else becomes `error
     SUBMISSION_NOT_APPLIED`. The 3-attempt count is per version, so no exhaustion here."""
     outcome = "error"
+    if _by_item(prep, adapter) and await _close_older_family(ctx, prep, adapter, urls, row):
+        return
     if row.sent_at is not None and row.operation == "create":
         item = _adapter_listing(
             prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
@@ -1541,6 +1740,285 @@ async def _resolve_foreign(
             report=None if report is None else report.model_dump(mode="json"),
         )
     log.info("publish.foreign_row_resolved", job_run_id=str(ctx.job_run_id), outcome=outcome)
+
+
+# ---- a family item by item ----
+
+
+Kept = tuple[FamilyFile, dict[str, ItemAnswer]]
+UNREADABLE: Final = FamilyFile(whole=frozenset(), paths=None, not_there=frozenset())
+OLDER_OPEN_MESSAGE: Final = (
+    "This send ended with no answer for the SKU {skus}, because a newer version was sent."
+)
+"""An item of an older send that was never written, or a change whose answer was lost."""
+
+
+def _whole_items(
+    item: AdapterListing, plan: Attempt, not_there: Collection[str] | None
+) -> frozenset[str]:
+    """The items of a new send that go whole: all of a first one, of a later one the added ones
+    (`_adding`) that a read did not find; `not_there` is None when nothing could be read."""
+    if plan.operation == "create":
+        return frozenset(u.seller_sku for u in item.units())
+    return plan.adding if not_there is None else plan.adding.intersection(not_there)
+
+
+def _steps(
+    ctx: JobContext,
+    prep: Prepared,
+    adapter: MarketplaceAdapter,
+    item: AdapterListing,
+    send_id: uuid.UUID,
+    per_sku: Mapping[str, Sequence[str]] | None,
+    whole: frozenset[str],
+    kept: Mapping[str, ItemAnswer] | None = None,
+    ours: frozenset[str] = frozenset(),
+) -> FamilySteps:
+    """`ours`: the SKUs that are Kuinn's when a read finds them (`Unanswered.ours`)."""
+    paths = per_sku or _fields_for(item)
+    plan: Plan = {sku: None if sku in whole else paths[sku] for sku in paths}
+
+    async def look(sku: str) -> bool:
+        there = await _look(ctx, adapter, item, sku)
+        if there and sku not in ours:
+            # the row stays `pending` and uncounted: a later publish reads again
+            raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, sku)
+        return there
+
+    async def check(sku: str) -> None:
+        try:
+            await _require_skus(ctx, prep, adapter, item, {sku: plan[sku] or ()})
+        except (AuthExpired, PermissionDenied):
+            raise
+        except AdapterError as exc:
+            raise _read_later(ctx, exc) from None
+
+    return FamilySteps(
+        ctx,
+        user_id=prep.created_by,
+        send_id=send_id,
+        item=item,
+        plan=plan,
+        paths=paths,
+        name=_name(prep),
+        began=prep.began,
+        hold=_hold,
+        look=look,
+        check=check,
+        kept=kept,
+    )
+
+
+async def _look(
+    ctx: JobContext, adapter: MarketplaceAdapter, item: AdapterListing, sku: str
+) -> bool:
+    """Whether the marketplace has the SKU now. A refused account raises its `AdapterError`."""
+    try:
+        return (await _shown(adapter, item, [sku]))[sku]
+    except (AuthExpired, PermissionDenied):
+        raise
+    except AdapterError as exc:
+        raise _read_later(ctx, exc) from None
+
+
+async def _answers(ctx: JobContext, prep: Prepared, row: Any) -> dict[str, ItemAnswer]:
+    async with tenant_uow(ctx.tenant_id) as uow:
+        found = await uow.field_results.item_answers(row.id)
+        items = await uow.listing_items.for_listing(prep.listing.id)
+    return {i.seller_sku: found[i.id] for i in items if i.id in found}
+
+
+async def _kept(
+    ctx: JobContext, prep: Prepared, adapter: MarketplaceAdapter, row: Any
+) -> Kept | None:
+    """The plan and the answers of a family's open row; None: a row with no record of its items.
+    Marks with no plan that can be read: nothing is sent, as what went out is not known."""
+    if not _by_item(prep, adapter):
+        return None
+    file = await read_family(get_storage(), row.payload_storage_key)
+    answers = await _answers(ctx, prep, row)
+    if file is not None:
+        return file, answers
+    marked = sorted(sku for sku, one in answers.items() if one.mark_age_s is not None)
+    if marked:
+        raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, marked[0])
+    return None
+
+
+async def _add_rows(uow: TenantUnitOfWork, row: Any, items: Sequence[Any]) -> None:
+    verdicts, _states = item_rows(items)
+    ids = {i.seller_sku: i.id for i in await uow.listing_items.for_listing(row.listing_id)}
+    await uow.field_results.add_answers(
+        result_rows(row.id, row.listing_id, row.listing_version_id, verdicts, ids)
+    )
+
+
+async def _resume_family(
+    ctx: JobContext,
+    prep: Prepared,
+    adapter: MarketplaceAdapter,
+    sink: BufferedSink,
+    urls: Mapping[uuid.UUID, str],
+    row: Any,
+    file: FamilyFile,
+    answers: Mapping[str, ItemAnswer],
+) -> Outcome | None:
+    """Goes on with a family's open row, whichever job sent it; no try is counted. None: the main
+    item was not made, the row is closed and attempt n+1 follows."""
+    item = _adapter_listing(
+        prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
+    )
+    per_sku = None if file.paths is None else dict(file.paths)
+    own = row.job_id == ctx.job_run_id
+    ours = (await _unanswered(ctx, prep, by_item=True)).ours
+    family = _steps(ctx, prep, adapter, item, row.id, per_sku, file.whole, answers, ours)
+    try:
+        for unit in item.units():
+            sku = unit.seller_sku
+            if sku not in family.later:
+                continue
+            if await family.look(sku):
+                await family.found(sku)
+            elif unit.item_role == "parent":
+                if family.age(sku) < MARK_WAIT_S:
+                    raise family.wait(sku)
+                return await _not_applied(ctx, prep, row, item, per_sku, family)
+        if not family.started:
+            await _require_skus(ctx, prep, adapter, item, per_sku)
+    except (AuthExpired, PermissionDenied) as exc:
+        if not family.took_any:
+            refused = _ctx_for(ctx, prep, row.id, item, per_sku, fence_job=own)
+            return await _on_error(ctx, prep, refused, sink, exc, row.attempt, family)
+        # a part of it is on the marketplace: the send below ends as partly taken
+    except AdapterError as exc:
+        raise _read_later(ctx, exc) from None
+    return await _call(
+        ctx,
+        prep,
+        adapter,
+        sink,
+        item,
+        row.id,
+        row.operation,
+        per_sku,
+        row.attempt,
+        fence_job=own,
+        family=family,
+    )
+
+
+async def _settle_family(
+    ctx: JobContext,
+    prep: Prepared,
+    adapter: MarketplaceAdapter,
+    item: AdapterListing,
+    row: Any,
+    file: FamilyFile,
+    answers: Mapping[str, ItemAnswer],
+) -> Outcome:
+    """`_settle_sent` for a family: closed when every item has an answer or is found and Kuinn's.
+    An item that was never tried waits for a person."""
+    per_sku = None if file.paths is None else dict(file.paths)
+    ours = (await _unanswered(ctx, prep, by_item=True)).ours
+    family = _steps(ctx, prep, adapter, item, row.id, per_sku, file.whole, answers, ours)
+    if set(family.plan) - set(family.answered) - family.later:
+        raise _not_shown_yet()
+    try:
+        for sku in sorted(family.later):
+            if sku not in ours or not await family.look(sku):
+                raise _not_shown_yet()
+            await family.found(sku)
+    except AdapterError as exc:
+        raise _read_later(ctx, exc) from None
+    return await _call(
+        ctx,
+        prep,
+        adapter,
+        BufferedSink(),
+        item,
+        row.id,
+        row.operation,
+        per_sku,
+        row.attempt,
+        fence_job=row.job_id == ctx.job_run_id,
+        family=family,
+    )
+
+
+async def _close_older_family(
+    ctx: JobContext,
+    prep: Prepared,
+    adapter: MarketplaceAdapter,
+    urls: Mapping[uuid.UUID, str],
+    row: Any,
+) -> bool:
+    """An older version's open row that keeps `steps`: closed from what its items have, and from
+    a read of each whole item with no answer. A change with no answer counts as not made. False: a
+    row with no record of its items."""
+    file = await read_family(get_storage(), row.payload_storage_key)
+    answers = await _answers(ctx, prep, row)
+    if file is None and not any(one.mark_age_s is not None for one in answers.values()):
+        return False
+    file = file or UNREADABLE
+    ours = (await _unanswered(ctx, prep, by_item=True)).ours
+    item = _adapter_listing(
+        prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
+    )
+    paths = file.paths or _fields_for(item)
+    source = ErrorSource(adapter_source(prep.listing.marketplace))
+    results = []
+    units = [u for u in item.units() if u.seller_sku in paths]
+    for unit in units:
+        sku = unit.seller_sku
+        kept = answers.get(sku)
+        there: bool | None = None
+        if kept is not None and kept.rows:
+            results.append(answered_item(unit, kept))
+            continue
+        if kept is not None and sku in file.whole:
+            try:
+                there = (await _shown(adapter, item, [sku]))[sku]
+            except AdapterError as exc:
+                raise _read_later(ctx, exc) from None
+            if there and sku in ours:
+                results.append(with_older(shown_item(unit, paths[sku]), paths[sku]))
+                continue
+            if not there and (kept.mark_age_s or 0.0) < MARK_WAIT_S:
+                raise waits(
+                    _name(prep),
+                    sku,
+                    answered=(sum(bool(one.rows) for one in answers.values()), len(units)),
+                    parent=unit.item_role == "parent",
+                )
+        # no step: the newer version that closes this send carries the item
+        words = CLOSED_ONLY if there is False else OLDER_OPEN_MESSAGE
+        problem = not_applied(words.format(name=_name(prep), skus=sku), source)
+        results.append(failed_item(unit, paths[sku], problem))
+    some = any(taken(one) for one in results)
+    whole = some and all(f.status != "failed" for one in results for f in one.fields)
+    outcome = "accepted" if whole else "partially_accepted" if some else "error"
+    code = ErrorCode.API_REJECTED_PARTIAL if some else ErrorCode.SUBMISSION_NOT_APPLIED
+    report = refusal_report(
+        code,
+        "listing",
+        (
+            "An earlier version's attempt was not applied by the marketplace."
+            if not some
+            else "The marketplace took only a part of an earlier version's attempt."
+        ),
+        attempt=row.attempt,
+    ).model_copy(update={"retryable": not some})
+    async with tenant_uow(ctx.tenant_id, user_id=prep.created_by) as uow:
+        await _hold(ctx, uow)
+        await uow.submissions.resolve(
+            row.id,
+            outcome=outcome,
+            error_code=None if whole else code.value,
+            report=None if whole else report.model_dump(mode="json"),
+        )
+        await _add_rows(uow, row, results)
+    log.info("publish.foreign_row_resolved", job_run_id=str(ctx.job_run_id), outcome=outcome)
+    return True
 
 
 def _exhausted(attempt_ctx: AttemptCtx, decision: Decision) -> Outcome:

@@ -33,15 +33,16 @@ approval voided) after the Rules Engine re-check; nothing was sent.
 newest publish job moves the listing to `failed/publish_failed` (a pending submission stays
 `pending`: the next publish reads before it retries, CP1 (c)). After a first send with no answer
 it plans two looks at the marketplace, 5 and 15 minutes later (`READ_AGAIN`), on the columns and
-the job of the status sync. A look that finds every SKU (`after_look`) enqueues a publish job that
-only reads (`trigger = "read"`), as only a publish job can settle the send; with none found twice
-the listing stays as it is, for a person. An update is not looked for: its item was there before.
+the job of the status sync. A look that finds every SKU it asks for (`all_there`) enqueues a
+publish job that only reads (`trigger = "read"`), as only a publish job can settle the send; with
+none found twice the listing stays as it is, for a person. A size a family was given beside changes
+of the others is looked for too. A change is not: its item was there before.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -50,6 +51,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorClass, ErrorSource, JobKind
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
+from app.adapters.registry import adds_sizes
 from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.core.flags import publish_enabled
@@ -60,9 +62,10 @@ from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.auto_fix.text import has_own_step, marketplace_step
-from app.services.issues import adapter_source, issue_items, sync_issues
+from app.services.issues import adapter_source, issue_items, resolution_for, sync_issues
 from app.services.listing_health.fixes import on_published as on_fix_published
-from app.services.publish_ledger import Decision, item_class
+from app.services.publish_ledger import Decision, FieldRow, item_class
+from app.services.status_sync import DAILY, spread, watched
 from app.workers.payloads import PublishJobPayload, dump
 from app.workers.registry import Outcome
 
@@ -116,6 +119,10 @@ class AttemptCtx:
     """The barcode changes an accepted update did not carry, as warnings; None: not looked at."""
     create: bool = False
     """The whole item goes out new, so its acceptance is an answer about the barcode too."""
+    family: bool = False
+    """A family sent one item at a time: some of its answers are stored already."""
+    adding: bool = False
+    """Some items of the family go out new beside the changes of the others."""
 
 
 def _aggregate(states: Sequence[str]) -> str:
@@ -158,14 +165,18 @@ async def _items(
     return {sku: r.id for sku, r in rows.items()}, states
 
 
-async def _field_rows(
-    uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decision, item_ids: Mapping[str, uuid.UUID]
-) -> None:
-    rows = [
+def result_rows(
+    submission_id: uuid.UUID,
+    listing_id: uuid.UUID,
+    version_id: uuid.UUID,
+    rows: Iterable[FieldRow],
+    item_ids: Mapping[str, uuid.UUID],
+) -> list[NewFieldResult]:
+    return [
         NewFieldResult(
-            submission_id=ctx.submission_id,
-            listing_id=ctx.listing_id,
-            listing_version_id=ctx.version_id,
+            submission_id=submission_id,
+            listing_id=listing_id,
+            listing_version_id=version_id,
             listing_item_id=item_ids[r.seller_sku],
             field=r.field,
             status=r.status,
@@ -178,10 +189,21 @@ async def _field_rows(
             ),
             marketplace_code=None if r.error is None else r.error.raw_code,
         )
-        for r in decision.field_rows
+        for r in rows
         if r.seller_sku in item_ids and (r.status != "failed" or r.error is not None)
     ]
-    await uow.field_results.insert_many(rows)
+
+
+async def _field_rows(
+    uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decision, item_ids: Mapping[str, uuid.UUID]
+) -> None:
+    rows = result_rows(
+        ctx.submission_id, ctx.listing_id, ctx.version_id, decision.field_rows, item_ids
+    )
+    if ctx.family:
+        await uow.field_results.add_answers(rows)
+    else:
+        await uow.field_results.insert_many(rows)
 
 
 def _own_step_code(decision: Decision) -> str | None:
@@ -223,10 +245,38 @@ async def _open_task(
         await uow.listing_issues.link_task(ctx.listing_id, ctx.job_id, task_id)
 
 
+async def _barcodes_taken(uow: TenantUnitOfWork, ctx: AttemptCtx, listing: Any) -> bool:
+    """Every item of the family whose barcode was refused was taken as a new item since. Asked
+    while the family gets its missing items, up to the first send that is accepted: later a read
+    may have shown another refusal, which no send answers."""
+    if not ctx.adding and not (ctx.family and listing.published_version_id is None):
+        return False
+    newest = await uow.field_results.newest_on(ctx.listing_id, BARCODE_PATH)
+    return set(newest.values()) == {"succeeded"}
+
+
+async def _close_barcodes(
+    uow: TenantUnitOfWork, listing: Any, decision: Decision, item_ids: Mapping[str, uuid.UUID]
+) -> None:
+    """The refusals of a barcode that ended with the send that made the family's last missing item.
+    One a read found on an item this send only changed stays: a change carries no barcode."""
+    made = {
+        item_ids.get(row.seller_sku)
+        for row in decision.field_rows
+        if row.field == BARCODE_PATH and row.status == "succeeded"
+    }
+    source = adapter_source(listing.marketplace)
+    for row in await uow.listing_issues.open_errors(listing.id, [source], channel="live"):
+        about = row.listing_item_id
+        if row.field_path == BARCODE_PATH and (about is None or about in made):
+            await uow.listing_issues.close_open(row.id, resolution_for("publish"))
+
+
 def _scope(ctx: AttemptCtx, decision: Decision) -> list[str]:
     """The fields this attempt answered for: the sent paths, the listing-level answer, and any
     field the report names (a whole-call failure is reported on `listing`). An update never
-    carries a barcode, so only an accepted create ends an earlier refusal of it."""
+    carries a barcode, so only an accepted create ends an earlier refusal of it, or a send after
+    which every item it was about was made (`_barcodes_taken`, `_close_barcodes`)."""
     named = {e.field for e in (decision.report.errors if decision.report else [])}
     if ctx.create and decision.outcome == "accepted":
         named.add(BARCODE_PATH)
@@ -265,7 +315,9 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
     await _field_rows(uow, ctx, decision, item_ids)
     # SI4 A15 (C:118): the marketplace's own adapter source, never `amazon_adapter` for all
     source = adapter_source(listing.marketplace)
-    issues, scope = _issue_report(decision), _scope(ctx, decision)
+    issues = _issue_report(decision)
+    scope = _scope(ctx, decision)
+    barcodes_taken = decision.outcome == "accepted" and await _barcodes_taken(uow, ctx, listing)
     # refused again after a person closed the task: a new row, so a new task (never a dead end)
     await uow.listing_issues.close_answered(
         ctx.listing_id, list(issue_items(issues, source, scope_fields=scope)), tuple(_TASKS)
@@ -282,6 +334,8 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
         job_id=ctx.job_id,
         critical_keys=await uow.product_facts.critical_keys(),
     )
+    if barcodes_taken and not ctx.create:
+        await _close_barcodes(uow, listing, decision, item_ids)
     if ctx.unsent is not None and decision.outcome in ("accepted", "partially_accepted"):
         # apart from the marketplace's own answer: only an earlier one of these closes
         await sync_issues(
@@ -463,24 +517,57 @@ async def _publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) 
 
 
 async def unanswered(uow: TenantUnitOfWork, listing: Any) -> Any | None:
-    """The open row of a first send (`create`) of the approved version that went out and had no
-    answer, or None."""
+    """The open row of a send of the approved version that went out and had no answer, or None: a
+    first send (`create`), or one that adds a size to its family (`_added_with_no_answer`)."""
     row = await uow.submissions.open_for_listing(listing.id)
     if (
         row is None
         or row.outcome != "pending"
-        or row.operation != "create"
         or row.sent_at is None
         or row.listing_version_id != listing.approved_version_id
         or listing.approved_version_id != listing.current_version_id
     ):
         return None
+    if row.operation != "create" and not await _added_with_no_answer(uow, listing, row):
+        return None
     return row
 
 
+async def _added_with_no_answer(uow: TenantUnitOfWork, listing: Any, row: Any) -> bool:
+    """`row` changes a family and adds an item to it, and that item has no answer."""
+    if row.operation != "patch" or not adds_sizes(listing.marketplace):
+        return False
+    waiting = [
+        one.seller_sku
+        for one in await uow.submissions.unanswered_items(listing.id)
+        if one.payload_key == row.payload_storage_key
+    ]
+    return bool(set(waiting) - await uow.submissions.accepted_skus(listing.id))
+
+
+async def all_there(uow: TenantUnitOfWork, listing: Any, shown: Collection[str]) -> bool:
+    """Whether a look that saw the SKUs `shown` can end the send with no answer: they are every
+    item that has none. A refused one has its answer. A changed one was there before, so its change
+    is for the job to judge. An item of the family that was not tried yet is for a person."""
+    row = await unanswered(uow, listing)
+    if row is None:
+        return False
+    answers = await uow.field_results.item_answers(row.id)
+    items = await uow.listing_items.for_listing(listing.id)
+    if answers and any(i.id not in answers for i in items):
+        return False
+    asked = {i.seller_sku for i in items if i.id not in answers or not answers[i.id].rows}
+    if row.operation != "create":
+        asked -= await uow.submissions.accepted_skus(listing.id)
+    return asked <= set(shown)
+
+
 async def plan_look(uow: TenantUnitOfWork, listing: Any, made: int) -> None:
-    """The next look after `made` of them (`READ_AGAIN`); none after the last."""
+    """The next look after `made` of them (`READ_AGAIN`); none after the last, but the daily read of
+    a listing that was live once (`status_sync.watched`), which looks for the send too."""
     gap = READ_AGAIN[made] if made < len(READ_AGAIN) else None
+    if gap is None and watched(listing):
+        gap = spread(DAILY)
     await uow.listings.set_columns(
         listing.id, sync_poll_count=made, next_sync_at=None if gap is None else DbNow(gap)
     )
@@ -490,7 +577,7 @@ async def after_look(
     uow: TenantUnitOfWork, job_id: uuid.UUID, listing: Any, *, found: bool
 ) -> uuid.UUID | None:
     """One look at a send with no answer is over (the caller holds the listing's lock and checked
-    `unanswered`): the next one is planned and, when every SKU was `found`, the job that settles
+    `unanswered`): the next one is planned and, when all of it was `found`, the job that settles
     the send by reading is enqueued for the member who asked for it. Returns that job's id."""
     row = await unanswered(uow, listing)
     made = min(listing.sync_poll_count + 1, len(READ_AGAIN))

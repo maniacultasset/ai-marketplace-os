@@ -94,6 +94,24 @@ def test_a_settled_resend_is_not_resubmitted() -> None:
     assert state_of(ReadFacts(status="publishing", latest_submission=("user", "pending"))) == "idle"
 
 
+def test_an_open_last_send_asks_for_a_new_version() -> None:
+    """Also after Kuinn's own resend; an open question or a barcode to correct is asked first."""
+    facts = ReadFacts(
+        status="failed",
+        latest_submission=("system", "pending"),
+        last_send_open=True,
+        partly_sent=True,
+        adds_sizes=True,
+    )
+    assert state_of(facts) == "needs_you"
+    step = next_step("needs_you", facts)
+    assert step["kind"] == "edit_content"
+    assert "sent 3 times" in step["text"] and "Edit the text" in step["text"]
+    assert next_step("needs_you", replace(facts, seller_tasks=(T(),)))["kind"] == "answer"
+    barcode = replace(facts, seller_action="edit_identifier")
+    assert next_step("needs_you", barcode)["kind"] == "edit_identifier"
+
+
 def test_a_marketplace_block_without_its_task_is_not_needs_marketplace() -> None:
     facts = ReadFacts(status="blocked", status_reason="marketplace_action_required")
     assert state_of(facts) == "idle"
@@ -139,6 +157,33 @@ def test_a_family_accepted_only_in_part_says_so() -> None:
     step = next_step(state_of(facts), facts)
     assert (step["kind"], "ask Kuinn support" in step["text"]) == ("none", True)
     ResolutionOut.model_validate({"state": state_of(facts), "cycles_used": 0, "next_step": step})
+
+
+MAIN = "Amazon refused the main item of this listing, and no size is on sale now. "
+SEND = "edit the text and save it as a new version, and approve and send it. Kuinn keeps looking."
+
+
+@pytest.mark.parametrize(
+    ("more", "first"),
+    [
+        ({}, "First open the problem to see what is wrong. Then"),
+        ({"seller_tasks": (T(),)}, "First answer the open question. Then"),
+        ({"marketplace_tasks": (T(),)}, "First do what the open task says. Then"),
+        ({"waiting_repairs": ("facts.gender",)}, "Kuinn has a fix ready. To send it,"),
+        (
+            {"waiting_repairs": ("facts.gender",), "other_errors": True},
+            "First open the problem to see what is wrong. Then",
+        ),
+    ],
+)
+def test_a_family_with_only_its_main_item_refused_reads_its_step(
+    more: dict[str, Any], first: str
+) -> None:
+    facts = ReadFacts(status="published", main_refused=True, open_blocking=True, **more)
+    step = next_step(state_of(facts), facts)
+    assert step == {"kind": "none", "text": f"{MAIN}{first} {SEND}"}
+    ResolutionOut.model_validate({"state": "live", "cycles_used": 0, "next_step": step})
+    assert next_step("live", ReadFacts(status="published")) == {"kind": "none"}
 
 
 # ---- labels ----

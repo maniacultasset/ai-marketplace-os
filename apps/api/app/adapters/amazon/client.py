@@ -442,7 +442,9 @@ class SpApiClient:
         is not a plain 8-14 digit barcode. Follows `pagination.nextToken` (`pageToken`, each page
         through the limiter) for at most `CATALOG_MAX_PAGES` pages and merges the items. When a
         later page fails, the bound is hit or a next token is refused (too long, not printable),
-        the merged reply keeps a `pagination.nextToken`, so the caller knows the search is partial; a failed first call raises as before.
+        the merged reply keeps a `pagination.nextToken`, so the caller knows the search is partial;
+        a failed first call raises as before. A first reply that is not a 200 with a list of
+        products comes back without `items`: no answer, never an empty one.
         """
         values = list(identifiers) if not isinstance(identifiers, str) else []
         if not values or len(values) > c.CATALOG_MAX_IDENTIFIERS:
@@ -460,7 +462,10 @@ class SpApiClient:
         }
         first = await self._call(self._read_route("catalog_search", c.CATALOG_PATH, query), None)
         body = first.json if isinstance(first.json, dict) else {}
-        items = list(body.get("items") or []) if isinstance(body.get("items"), list) else []
+        if first.status != 200 or not isinstance(body.get("items"), list):
+            body = {k: v for k, v in body.items() if k != "items"}
+            return SpApiResponse(first.status, body, first.headers, first.raw)
+        items = list(body["items"])
         token = _next_token(body)
         unfollowed = token is None and _has_more(body)
         pages = 1

@@ -79,6 +79,13 @@ class _NoListings:
 _NO_LISTINGS = _NoListings()
 
 
+class _NoSend:
+    """No send of the listing is open, so a watched read of a family looks for none."""
+
+    async def open_for_listing(self, listing_id: object) -> None:
+        return None
+
+
 class _Listings:
     def __init__(self, listing: _Listing) -> None:
         self.listing = listing
@@ -447,7 +454,8 @@ async def _watch(w: World, *, then: _Listing | str | None = "same") -> tuple[Any
     if outcome.persist is not None:
         # a normal sync's fix check looks for the listing too; a watched read may not
         mine: Any = _NO_LISTINGS if w.listing.status == "published" else listings
-        uow = type("PersistUow", (), {"session": _Session(w.log), "listings": mine})()
+        parts = {"session": _Session(w.log), "listings": mine, "submissions": _NoSend()}
+        uow = type("PersistUow", (), parts)()
         await outcome.persist(uow)
     return outcome, listings
 

@@ -80,7 +80,10 @@ class FakeJobs:
 
     async def get_by_id(self, job_id: uuid.UUID) -> Any:
         assert job_id == JOB
-        return self.world.job
+        row = self.world.job
+        if self.world.saved:  # the row as this run saved it
+            return JobRow(row.entity_type, row.entity_id, self.world.saved[-1])
+        return row
 
     async def set_result(self, job_id: uuid.UUID, attempt: int, result: dict[str, Any]) -> bool:
         self.world.set_result_calls += 1
@@ -734,6 +737,13 @@ async def test_a_refused_account_ends_the_import_with_the_wait(
         adapter._refuse("open")
         return adapter
 
+    noted: list[uuid.UUID] = []
+
+    async def note(_ctx: JobContext, account_id: uuid.UUID, marketplace: str) -> None:
+        assert marketplace == "amazon"
+        noted.append(account_id)
+
+    monkeypatch.setattr(job, "note_refused_account", note)
     monkeypatch.setattr(job, "open_catalog_reader", catalog_readers.open_catalog_reader)
     catalog_readers.set_catalog_reader_factory(factory)
     before = dict(vars(rig.world.account))
@@ -748,3 +758,8 @@ async def test_a_refused_account_ends_the_import_with_the_wait(
     assert "wait 60 minutes" in words and "Manage Your Apps" in words
     assert caught.value.alert  # a person hears about it, as when the retries ran out
     assert dict(vars(rig.world.account)) == before
+    # only a refusal of the very first call speaks of the account; the stored progress says which
+    first = at in ("open", "start")
+    assert noted == ([ACCOUNT] if first else [])
+    kept = caught.value.result or {}
+    assert (kept["report_id"] is None) is first

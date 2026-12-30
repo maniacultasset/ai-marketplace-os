@@ -30,7 +30,7 @@ import html
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any, Final
@@ -67,12 +67,17 @@ RECORD_VERSION: Final = 1
 
 
 def sent_record(
-    item: AdapterListing, *, operation: str, fields: Mapping[str, Sequence[str]] | None
+    item: AdapterListing,
+    *,
+    operation: str,
+    fields: Mapping[str, Sequence[str]] | None,
+    whole: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """`{version, items: {sku: {product_type, attributes, images, paths}}}` of one send, or None when the
     category has no Amazon mapping (nothing is sent). `fields` are the paths of a PATCH, by SKU; a
-    `create` puts every attribute. `item` must carry its photo links: without them no photo
-    attribute is built, so its slot would be missing here."""
+    `create` puts every attribute, and so does one of the `whole` SKUs beside a PATCH of the others:
+    its record says `whole`. `item` must carry its photo links: without them no photo attribute is
+    built, so its slot would be missing here."""
     if not is_mapped(item.template):
         return None
     create = operation == "create"
@@ -84,7 +89,7 @@ def sent_record(
         sku = one.unit.seller_sku
         attributes: Mapping[str, Any] = one.payload["attributes"]
         own = item_index(index, one)
-        if per_sku is None:
+        if per_sku is None or sku in whole:
             names = sorted(attributes)
         elif sku in per_sku:
             names = patch_choice(item, one, index, errors, per_sku[sku]).names
@@ -97,6 +102,7 @@ def sent_record(
             "attributes": {n: attributes[n] for n in names if n not in IMAGE_NAMES},
             "images": [n for n in names if n in IMAGE_NAMES],
             "paths": {n: sorted(own[n]) for n in names if own.get(n)},
+            **({"whole": True} if sku in whole else {}),
         }
     return {"version": RECORD_VERSION, "items": items}
 

@@ -11,6 +11,9 @@ from typing import Any
 
 import httpx
 import pytest
+from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import ErrorSource, Marketplace, Severity
+from mkos_schemas.errors import ErrorItem
 
 from .conftest import LOCAL_HOSTS
 from .flipkart_publish_support import FkWorld, fkp, pub
@@ -134,6 +137,55 @@ async def test_flipkart_publish_family_ledger_nulls(api: httpx.AsyncClient, fkp:
     assert {sku: ext for sku, _, ext, _ in items} == {sku: stored[sku] for sku, *_ in items}
     (call,) = fkp.writes()
     assert {e["sku"] for e in json.loads(call["body"])["listings"]} == {s for s, *_ in items}
+
+
+async def test_flipkart_an_item_refused_on_a_read_belongs_to_the_read(
+    api: httpx.AsyncClient, fkp: FkWorld
+) -> None:
+    """While the other items still wait, the send is not refused, and no later one adds an item."""
+    from app.repositories.uow import tenant_uow
+    from app.services.status_sync import ItemRead
+    from app.services.status_sync_outcome import apply_sync
+
+    made = await _family(fkp)
+    sent = await _publish_run(api, fkp, made)
+    first, *others = [sku for sku, *_ in _items(fkp, made.listing_id)]
+    refused = ErrorItem(
+        field="listing",
+        error_code=ErrorCode.VALUE_NOT_ALLOWED,
+        severity=Severity.ERROR,
+        message="Flipkart refused the item.",
+        source=ErrorSource.FLIPKART_ADAPTER,
+        retryable=False,
+        marketplace=Marketplace.FLIPKART,
+    )
+    reads = [ItemRead(seller_sku=first, state="rejected", errors=(refused,))]
+    reads += [ItemRead(seller_sku=sku, state="processing") for sku in others]
+    read_job = await _read_job(fkp, made)
+    async with tenant_uow(fkp.pub.world.tenant("acme")) as uow:
+        await apply_sync(uow, read_job, made.listing_id, reads)
+    rows = fkp.pub.rows(
+        "SELECT job_id FROM listing_issues WHERE listing_id = %s AND status = 'open'",
+        [made.listing_id],
+    )
+    assert rows == [(read_job,)] and str(read_job) != str(sent["job_id"])
+
+
+async def _read_job(fk: FkWorld, made: Made) -> uuid.UUID:
+    """The queued status read of the listing."""
+    from app.workers.periodic import schedule_status_sync
+
+    fk.pub.conn.execute(
+        "UPDATE listings SET next_sync_at = now() - interval '1 second' WHERE id = %s",
+        [made.listing_id],
+    )
+    assert await schedule_status_sync() >= 1
+    job = fk.pub.scalar(
+        "SELECT id FROM job_runs WHERE listing_id = %s AND kind = 'listing_status_sync' "
+        "AND status = 'queued'",
+        [made.listing_id],
+    )
+    return job  # type: ignore[no-any-return]
 
 
 async def test_flipkart_publish_idempotency(api: httpx.AsyncClient, fkp: FkWorld) -> None:

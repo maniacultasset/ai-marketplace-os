@@ -65,6 +65,8 @@ def _world(text: CanonicalListing, **over: Any) -> Any:
         submissions__has_outcome=AsyncMock(return_value=False),
         **over,
     )
+    one = SimpleNamespace(seller_sku="SKU-1")  # a single product unless a test says otherwise
+    uow.listing_items = SimpleNamespace(for_listing=AsyncMock(return_value=[one]))
     uow.templates.pinned = AsyncMock(
         return_value=SimpleNamespace(template=SimpleNamespace(category=text.category))
     )
@@ -153,6 +155,38 @@ async def test_a_field_retry_is_refused_only_when_a_keyword_field_failed(
     assert (caught.value.code, caught.value.field) == (ErrorCode.VALIDATION_FAILED, HIDDEN)
     assert "269 bytes" in str(caught.value.detail) and caught.value.report is not None
     uow.job_runs.enqueue.assert_not_awaited()
+
+
+def _family(uow: Any, accepted: set[str]) -> None:
+    items = [SimpleNamespace(seller_sku=sku) for sku in ("SKU-1", "SKU-1-M")]
+    uow.listing_items.for_listing = AsyncMock(return_value=items)
+    uow.submissions.accepted_skus = AsyncMock(return_value=frozenset(accepted))
+
+
+@pytest.mark.parametrize(
+    ("accepted", "refused"), [({"SKU-1", "SKU-1-M"}, False), ({"SKU-1"}, True)]
+)
+async def test_a_size_that_is_added_sends_the_keywords(accepted: set[str], refused: bool) -> None:
+    prev = _prev("partially_accepted")
+    prev.operation = "create"
+    row = _row(OVER, status="failed", status_reason="publish_partial")
+    uow = _world(
+        OVER,
+        submissions__count_for_version=AsyncMock(return_value=1),
+        submissions__last_for_version=AsyncMock(return_value=prev),
+        field_results__retry_payload=AsyncMock(return_value={"SKU-1-M": ("content.title",)}),
+    )
+    _family(uow, accepted)
+    assert (await svc.keywords_refusal(uow, row, "retry_fields") is not None) is refused
+
+
+@pytest.mark.parametrize(("marketplace", "adds"), [("amazon", True), ("flipkart", False)])
+async def test_only_amazon_gets_a_missing_size_beside_the_others(
+    marketplace: str, adds: bool
+) -> None:
+    uow = _world(FITS)
+    _family(uow, {"SKU-1"})
+    assert await svc._adds_items(uow, _row(FITS, marketplace=marketplace)) is adds
 
 
 @pytest.mark.parametrize("changed", ["content.title", SEARCH, HIDDEN])

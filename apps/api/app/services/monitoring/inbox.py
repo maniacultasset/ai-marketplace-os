@@ -76,6 +76,13 @@ gone reads leave the open alert as it is, so an acknowledged one stays acknowled
 seller dismissed stays away until Amazon showed the SKU again (a dismissed single size never
 silences the whole listing). An older not-buyable event never
 writes over it. It closes or changes its text like any not-buyable alert, on a fresh snapshot.
+
+A size of a family that the marketplace accepted and has not shown (`raise_not_shown`) was never
+live, so no event and no gone read tells of it. A day after the listing's last answered send the
+status read raises it, once, on the same key. It closes on the first snapshot of the SKU, on sale or
+not: it is there, and it is never called not shown again. One read once and never live that is
+missing later has no alert, as before. While the whole listing is gone, the alert of the listing
+speaks for this size too. One the seller put away stays away, and hides no later loss of the size.
 """
 
 from __future__ import annotations
@@ -83,7 +90,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -132,13 +139,16 @@ __all__ = [
     "field_from_key",
     "gone_text",
     "is_gone_text",
+    "is_not_shown_text",
     "monitor_issue",
     "monitor_key",
+    "not_shown_text",
     "only_type_moved",
     "plan_closes",
     "plan_monitor_items",
     "plan_texts",
     "raise_gone",
+    "raise_not_shown",
     "settle_drift",
     "sku_from_key",
 ]
@@ -297,6 +307,9 @@ HAS_STOCK: Final = (
 GONE_PREFIX: Final = "Amazon no longer shows"
 GONE_STEP: Final = "Check it in your Amazon seller account."
 GONE_SKU_MAX: Final = 64
+NOT_SHOWN_PREFIX: Final = "Amazon accepted the SKU"
+NOT_SHOWN_AFTER: Final = timedelta(hours=24)
+"""From the last answer to a send: until then a new item may simply need its time."""
 MARKETPLACE_CLEARED: Final = "marketplace_cleared"
 REVALIDATED_CLEAN: Final = "revalidated_clean"
 
@@ -687,7 +700,7 @@ def plan_closes(
             if not hidden(fresh) and (not _stopped(fresh) or (row.listing_id, sku) in not_buyable):
                 closes.append((row.id, MARKETPLACE_CLEARED))
         elif code == ErrorCode.LISTING_NOT_BUYABLE.value:
-            if _can_buy(fresh):
+            if _can_buy(fresh) or is_not_shown_text(row.message):
                 closes.append((row.id, MARKETPLACE_CLEARED))
         elif code == ErrorCode.VALUE_NOT_ALLOWED.value:
             if _value_ok(fresh):
@@ -712,7 +725,8 @@ def _current_text(row: OpenRow, latest: SkuState, *, beside: bool) -> str | None
     row of the SKU is open too."""
     code = row.error_code
     if code == ErrorCode.LISTING_NOT_BUYABLE.value:
-        return None if _can_buy(latest) else not_buyable_text(latest)
+        shown = _can_buy(latest) or is_not_shown_text(row.message)  # then the row is over
+        return None if shown else not_buyable_text(latest)
     if code == ErrorCode.VALUE_NOT_ALLOWED.value:
         return _action_text(latest, VALUE_REJECTED)
     if code == ErrorCode.LISTING_SUPPRESSED.value:
@@ -857,4 +871,84 @@ async def raise_gone(
             row = held[sku]
             if row is not None:
                 await issues.close_open(row.id, REVALIDATED_CLEAN)
+    return written
+
+
+# ---- a size the marketplace accepted and never showed ----
+
+
+def not_shown_text(seller_sku: str) -> str:
+    return (
+        f"{NOT_SHOWN_PREFIX} {seller_sku[:GONE_SKU_MAX]} more than a day ago but does not show it "
+        "yet. Check it in Seller Central."
+    )
+
+
+def is_not_shown_text(message: str) -> bool:
+    return message.startswith(NOT_SHOWN_PREFIX)
+
+
+async def raise_not_shown(
+    uow: TenantUnitOfWork,
+    *,
+    listing: ListingRef,
+    account_id: uuid.UUID,
+    missing: frozenset[str],
+    job_id: uuid.UUID | None,
+) -> int:
+    """Tell the seller about each size in `missing`, which this read did not find, that the
+    marketplace accepted at least `NOT_SHOWN_AFTER` ago and no read ever found: a found one leaves
+    its id or a snapshot, on sale or not (module docstring). The rows written. The caller asks it
+    only where a family gets its sizes one by one."""
+    sizes = [i for i in await uow.listing_items.for_listing(listing.id) if i.item_role == "child"]
+    absent = sorted(
+        i.seller_sku
+        for i in sizes
+        if i.seller_sku in missing and i.live_confirmed_at is None and i.external_id is None
+    )
+    if not absent:
+        return 0
+    code = ErrorCode.LISTING_NOT_BUYABLE
+    if all(i.seller_sku in missing for i in sizes) and any(i.live_confirmed_at for i in sizes):
+        # one problem, one alert: `raise_gone` tells it for the whole listing
+        for sku in absent:
+            row = await uow.listing_issues.open_row(
+                listing.id, monitor_key(LISTING_FIELD, code, sku)
+            )
+            if row is not None and is_not_shown_text(row.message):
+                await uow.listing_issues.close_open(row.id, REVALIDATED_CLEAN)
+        return 0
+    found = await uow.listing_snapshots.latest_sides(account_id, absent, price_of=lambda _: None)
+    never_shown = [sku for sku in absent if sku not in found]
+    if not never_shown:
+        return 0
+    last = await uow.submissions.latest(listing.id)
+    if last is None or last.responded_at is None:
+        return 0
+    if await uow.job_runs.db_now() - last.responded_at < NOT_SHOWN_AFTER:
+        return 0
+    accepted = await uow.submissions.accepted_skus(listing.id)
+    written = 0
+    for sku in never_shown:
+        key = monitor_key(LISTING_FIELD, code, sku)
+        if sku not in accepted or await uow.listing_issues.open_row(listing.id, key) is not None:
+            continue
+        closed = await uow.listing_issues.latest_closed(listing.id, key)
+        if (
+            closed is not None
+            and closed.status == "dismissed"
+            and is_not_shown_text(closed.message)
+        ):
+            continue
+        await uow.listing_issues.upsert_open(
+            monitor_issue(
+                listing,
+                code=code,
+                field_path=LISTING_FIELD,
+                seller_sku=sku,
+                job_id=job_id,
+                message=not_shown_text(sku),
+            )
+        )
+        written += 1
     return written

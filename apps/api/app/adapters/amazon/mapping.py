@@ -1130,6 +1130,76 @@ def _awaits_definition(
     return awaits_definition(c.send_of(template.product_type), own, dry_run=dry_run)
 
 
+def listing_errors(
+    listing: AdapterListing, *, definition_guard: bool, dry_run: bool = False
+) -> list[ErrorItem]:
+    """The errors that belong to no single item: the category, its stored definition, the theme."""
+    template = listing.template if is_mapped(listing.template) else None
+    errors: list[ErrorItem] = []
+    if template is None:
+        errors.append(
+            error(
+                "listing",
+                ErrorCode.CATEGORY_NOT_MAPPED,
+                f"Category {listing.listing.category} has no Amazon mapping yet.",
+            )
+        )
+    elif definition_guard and _awaits_definition(listing, template, dry_run=dry_run):
+        errors.append(error("listing", ErrorCode.CATEGORY_NOT_MAPPED, c.PTD_REQUIRED_MESSAGE))
+    return errors + _family_errors(listing, None if template is None else template.template)
+
+
+def _sku_errors(unit: AdapterItem) -> list[ErrorItem]:
+    if unit.seller_sku.strip() not in UNSAFE_SKUS:
+        return []
+    return [
+        error(
+            sku_path(unit),
+            ErrorCode.VALUE_NOT_ALLOWED,
+            "A seller SKU may not be '.' or '..'.",
+            value=unit.seller_sku,
+        )
+    ]
+
+
+def _missing_errors(
+    listing: AdapterListing, unit: AdapterItem, mapped: CategoryTemplate, seen: set[str]
+) -> list[ErrorItem]:
+    """The required attributes `unit` has no value for, each path once over all (`seen`)."""
+    errors: list[ErrorItem] = []
+    values = unit_attributes(listing, unit)
+    axes = _axes(listing) or frozenset()
+    for key in required_keys(mapped):
+        if unit.item_role == "parent" and key in axes:
+            continue
+        path = f"attributes.{key}"
+        if path in seen or not _is_blank(values.get(key)):
+            continue
+        seen.add(path)
+        errors.append(
+            error(
+                path,
+                ErrorCode.MISSING_ATTRIBUTE,
+                f"{key} is required by the Amazon category mapping.",
+            )
+        )
+    return errors
+
+
+def item_errors(listing: AdapterListing, item: MappedItem) -> list[ErrorItem]:
+    """The blocking errors of this one item, as a create of it alone would have them. `build` keeps
+    one error for each path over all items, so it cannot say whose an error is."""
+    template = listing.template if is_mapped(listing.template) else None
+    if template is None:
+        return []
+    seen: set[str] = set()
+    found = _sku_errors(item.unit) + _missing_errors(listing, item.unit, template.template, seen)
+    found += item.errors
+    seen |= {e.field for e in found if e.error_code is ErrorCode.MISSING_ATTRIBUTE}
+    found += _schema_errors(listing, [item], template, seen)
+    return [e for e in found if e.severity is Severity.ERROR]
+
+
 def build(
     listing: AdapterListing,
     *,
@@ -1152,20 +1222,11 @@ def build(
     type through when its own definition is stored (W3C-20)."""
     template = listing.template if is_mapped(listing.template) else None
     mapped = template.template if template is not None else None
-    errors: list[ErrorItem] = []
-    if template is None:
-        errors.append(
-            error(
-                "listing",
-                ErrorCode.CATEGORY_NOT_MAPPED,
-                f"Category {listing.listing.category} has no Amazon mapping yet.",
-            )
-        )
-    elif (schema if definition_guard is None else definition_guard) and _awaits_definition(
-        listing, template, dry_run=dry_run
-    ):
-        errors.append(error("listing", ErrorCode.CATEGORY_NOT_MAPPED, c.PTD_REQUIRED_MESSAGE))
-    errors += _family_errors(listing, mapped)
+    errors = listing_errors(
+        listing,
+        definition_guard=schema if definition_guard is None else definition_guard,
+        dry_run=dry_run,
+    )
     items = [
         item_payload(
             listing,
@@ -1178,34 +1239,11 @@ def build(
         for unit in listing.units()
     ]
     for unit in listing.units():
-        if unit.seller_sku.strip() in UNSAFE_SKUS:
-            errors.append(
-                error(
-                    sku_path(unit),
-                    ErrorCode.VALUE_NOT_ALLOWED,
-                    "A seller SKU may not be '.' or '..'.",
-                    value=unit.seller_sku,
-                )
-            )
+        errors += _sku_errors(unit)
     seen: set[str] = set()
     if mapped is not None:
         for unit in listing.units():
-            values = unit_attributes(listing, unit)
-            axes = _axes(listing) or frozenset()
-            for key in required_keys(mapped):
-                if unit.item_role == "parent" and key in axes:
-                    continue
-                path = f"attributes.{key}"
-                if path in seen or not _is_blank(values.get(key)):
-                    continue
-                seen.add(path)
-                errors.append(
-                    error(
-                        path,
-                        ErrorCode.MISSING_ATTRIBUTE,
-                        f"{key} is required by the Amazon category mapping.",
-                    )
-                )
+            errors += _missing_errors(listing, unit, mapped, seen)
     seen_values: set[tuple[str, str | None]] = set()
     for item in items:
         for problem in item.errors:

@@ -9,7 +9,9 @@ invariant 9). No I/O.
   inactive; all removed → removed; else not_submitted (a published listing never reads
   not_submitted: an unseen item stays processing).
 - `sync_decision(...)`: what one sync writes. A SKU the marketplace no longer knows is `removed`
-  if it was live, else still `processing`. On a `published` listing: live or partially live →
+  if it was live, else still `processing`; a size of a family that was refused or not sent, and
+  never made (`never_made`), keeps that state, while the listing's own state counts it as
+  `processing`: a new one would allow the refused version again. On a `published` listing: live or partially live →
   `live_*` stamped, the open submission `accepted → live`, the daily poll; rejected →
   `failed/marketplace_rejected` (submission `rejected`), except SI11 T18 (CP-D13): a blocking
   read error of class `account_permission` (only the marketplace can approve the brand or
@@ -23,7 +25,11 @@ invariant 9). No I/O.
   `inactive` too, with or without a product page, and takes that same path: the seller acts next
   and Kuinn keeps reading. In a family that holds unless a child is live or still waiting; beside
   a rejected, inactive or removed child it neither stops the reads nor starts a resend (such a
-  family waited before);
+  family waited before). A family whose main item is refused, as a whole or for one field, while
+  its sizes only wait takes that path too from the fourth counted read on (`PARENT_POLLS`), also
+  when the refusal is an account permission: `inactive`, the seller acts next, and the reads go on,
+  so a size that goes on sale later brings the listing back. A read a person asks for starts the
+  count again and changes nothing of that. The error itself is told at the first read;
   still processing → a counted poll, and after the 9th one a day: the listing stays published and
   its submission accepted, for as long as the marketplace says nothing against it. On
   `failed/publish_partial` (D7) only the
@@ -47,7 +53,7 @@ invariant 9). No I/O.
 from __future__ import annotations
 
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Final, Literal
@@ -163,12 +169,35 @@ def field_error(read: ItemRead) -> bool:
     return read.not_buyable and read.state != "inactive"
 
 
+NEVER_MADE: Final = frozenset({"rejected", "not_submitted"})
+"""The states of a size the marketplace never took, as the send wrote them."""
+
+
 def _item_state(read: ItemRead, previous: str | None, *, published: bool) -> str:
     if read.state is None:
         return "removed" if previous == "live" else "processing"
     if published and field_error(read):
         return "inactive"
     return read.state
+
+
+PARENT_POLLS: Final = 3
+"""The counted polls a family waits for its sizes when its main item is refused: about an hour.
+Sizes that go on sale before then ask nobody to do anything."""
+
+
+def refused_parent(reads: Sequence[ItemRead]) -> bool:
+    """The marketplace refuses the main item of a family, as a whole or for one field."""
+    return any(r.parent and (r.state == "rejected" or field_error(r)) for r in reads)
+
+
+def only_parent_refused(listing: Any, items: Sequence[Any]) -> bool:
+    """A published family that is not for sale for its main item alone (`_decide`): the listing reads
+    `inactive` and no size does."""
+    if (listing.status, listing.marketplace_state) != ("published", "inactive"):
+        return False
+    sizes = [i.marketplace_state for i in items if i.item_role != "parent"]
+    return 0 < len(sizes) < len(items) and "inactive" not in sizes
 
 
 def _waits(current_state: str, states: Sequence[str]) -> bool:
@@ -195,9 +224,10 @@ def sync_decision(
     previous: Mapping[str, str],
     submission_open: bool,
     missing_for: Mapping[str, timedelta] | None = None,
+    never_made: Collection[str] = frozenset(),
 ) -> SyncDecision:
     """What one sync writes (module docstring). `missing_for`: how long ago each item that is
-    `removed` now became so."""
+    `removed` now became so. `never_made`: the sizes of a family the marketplace never took."""
     sold = [r for r in reads if not r.parent] or list(reads)
     all_missing = bool(sold) and all(r.state is None for r in sold)
     before = [previous.get(r.seller_sku, "") for r in sold]
@@ -214,6 +244,7 @@ def sync_decision(
         reads=reads,
         previous=previous,
         submission_open=submission_open,
+        never_made=never_made,
     )
     if decision.listing_to is None or not (all_missing or current_state in ON_SALE):
         return decision
@@ -242,6 +273,7 @@ def _decide(
     reads: Sequence[ItemRead],
     previous: Mapping[str, str],
     submission_open: bool,
+    never_made: Collection[str] = frozenset(),
 ) -> SyncDecision:
     partial = status == "failed" and reason == "publish_partial"
     if status != "published" and not partial:
@@ -251,6 +283,10 @@ def _decide(
         for r in reads
     }
     states = [items[r.seller_sku] for r in reads if not r.parent] or list(items.values())
+    for r in reads:
+        before = previous.get(r.seller_sku)
+        if r.state is None and r.seller_sku in never_made and before in NEVER_MADE:
+            items[r.seller_sku] = before  # for the item alone: `states` has it as `processing`
     agg = aggregate(states)
     if partial:
         agg = "processing" if agg in ("removed", "not_submitted") else agg
@@ -271,6 +307,9 @@ def _decide(
         )
     considered = [r for r in reads if not r.parent] or list(reads)
     if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
+        return _not_buyable(items, current_state, poll_count)
+    told = poll_count >= PARENT_POLLS or current_state == "inactive"
+    if told and set(states) <= WAITING and refused_parent(reads):
         return _not_buyable(items, current_state, poll_count)
     if agg == "rejected" and _needs_permission(reads):
         return SyncDecision(
@@ -331,9 +370,9 @@ def _needs_permission(reads: Sequence[ItemRead]) -> bool:
 
 
 def _not_buyable(items: Mapping[str, str], current_state: str, poll_count: int) -> SyncDecision:
-    """SI9 B3 (D3), V2 T44: published and re-checked. The bounded counted polls first (the offer
-    or the fix may be on its way), then a daily uncounted poll; the poll
-    count stays within the 0..9 CHECK."""
+    """SI9 B3 (D3), V2 T44, a refused main item: published and re-checked. The bounded counted polls
+    first (the offer or the fix may be on its way), then a daily uncounted poll; the poll count
+    stays within the 0..9 CHECK."""
     if poll_count < MAX_POLLS:
         count, counted = poll_count + 1, True
         next_in = next_slot(count) or DAILY

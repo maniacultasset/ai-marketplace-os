@@ -54,7 +54,13 @@ from uuid import UUID
 
 import httpx
 from mkos_schemas.codes import ErrorCode
-from mkos_schemas.enums import ItemMarketplaceState, Marketplace, MarketplaceState, Severity
+from mkos_schemas.enums import (
+    ErrorSource,
+    ItemMarketplaceState,
+    Marketplace,
+    MarketplaceState,
+    Severity,
+)
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 from mkos_schemas.marketplace_config import NormalisedError
 from mkos_schemas.publish import FieldResult, ItemResult, ListingResult
@@ -73,6 +79,7 @@ from app.adapters.amazon.mapping import (
     DEFAULT_MARKETPLACE_ID,
     IMAGE_NAMES,
     MappedItem,
+    PatchChoice,
     asked_paths,
     build,
     error,
@@ -80,7 +87,9 @@ from app.adapters.amazon.mapping import (
     fact_path,
     is_mapped,
     issue_index,
+    item_errors,
     item_index,
+    listing_errors,
     patch_choice,
     preview,
     reverse_index,
@@ -102,6 +111,7 @@ from app.adapters.base import (
     AdapterItem,
     AdapterListing,
     AdapterPreview,
+    AuthExpired,
     CatalogExportUnreadable,
     CatalogItemNotFound,
     ListingNotFound,
@@ -111,6 +121,7 @@ from app.adapters.base import (
     NullSink,
     PerformanceDay,
     PermissionDenied,
+    RateLimited,
     RawIssue,
     RawResponseSink,
     RemotePreview,
@@ -125,6 +136,19 @@ from app.adapters.base import (
 )
 from app.adapters.capabilities import CapabilityMatrix
 from app.adapters.error_map import ErrorMapper, ListingRead, fold_read_issue, read_issue
+from app.adapters.family import (
+    CLOSED_MESSAGE,
+    NOT_FOUND_MESSAGE,
+    NOT_SENT_MESSAGE,
+    Plan,
+    Steps,
+    failed_item,
+    names,
+    not_applied,
+    refused_part,
+    taken,
+    told,
+)
 from app.adapters.market import CatalogItemRead, MarketRead, PriceRead
 from app.adapters.normalise import normalise, normalise_many
 from app.adapters.snapshots import (
@@ -140,6 +164,7 @@ from app.core.logging import get_logger
 log = get_logger(__name__)
 PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
 
+NAME: Final = "Amazon"
 NO_LISTING_ID: Final = UUID(int=0)
 PREVIEW_VERDICTS: Final = frozenset({"VALID", "INVALID"})
 TAKEN: Final = frozenset({c.ACCEPTED, "VALID"})
@@ -193,7 +218,22 @@ class _Outcome:
         self.ref = ref
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Planned:
+    """One item of a family's send."""
+
+    mapped: MappedItem
+    paths: Sequence[str]
+    """What it answers for: the asked paths of a change, every path of a whole item."""
+    choice: PatchChoice | None
+    """None: the whole item goes."""
+    problems: Sequence[ErrorItem]
+    """The errors that stop this item."""
+
+
 class AmazonAdapter(MarketplaceAdapter):
+    one_by_one = True
+
     def __init__(
         self,
         client: SpApiClient,
@@ -484,22 +524,26 @@ class AmazonAdapter(MarketplaceAdapter):
         ref: str | None,
         bodies: list[bytes],
         transport_error: ErrorReport | None = None,
+        told: Sequence[ErrorItem] | None = None,
     ) -> ListingResult:
+        """`told`: the errors of the report, where they are not one for each failed path."""
         top = _aggregate(items)
         failed = [f.error for f in top if f.status == "failed" and f.error is not None]
-        succeeded = any(f.status == "succeeded" for f in top)
+        # by item: a path that failed on one of them hides that another took it
+        succeeded = any(taken(one) for one in items)
         report: ErrorReport | None = None
         state: MarketplaceState
+        errors = failed if told is None else told
         if transport_error is not None:
             status, state = "partially_published", MarketplaceState.PARTIALLY_LIVE
             code = transport_error.error_code or ErrorCode.MARKETPLACE_UNAVAILABLE
-            report = _report("partial", code, failed, item, retryable=transport_error.retryable)
+            report = _report("partial", code, errors, item, retryable=transport_error.retryable)
         elif failed and not succeeded:
             status, state = "failed", MarketplaceState.REJECTED
-            report = _report("failed", ErrorCode.PUBLISH_FAILED, failed, item)
+            report = _report("failed", ErrorCode.PUBLISH_FAILED, errors, item)
         elif failed:
             status, state = "partially_published", MarketplaceState.PARTIALLY_LIVE
-            report = _report("partial", ErrorCode.API_REJECTED_PARTIAL, failed, item)
+            report = _report("partial", ErrorCode.API_REJECTED_PARTIAL, errors, item)
         else:
             status, state = "published", MarketplaceState.PROCESSING
         digest = hashlib.sha256(b"\n".join(bodies)).hexdigest() if bodies else None
@@ -561,6 +605,52 @@ class AmazonAdapter(MarketplaceAdapter):
             attempt=item.attempt,
         )
 
+    # ---- one item ----
+
+    async def _put_item(
+        self, item: AdapterListing, one: MappedItem, index: Mapping[str, tuple[str, ...]]
+    ) -> tuple[_Outcome, bytes]:
+        """The whole of one item, once; `_UnreadableReplyError` for a reply nobody can read."""
+        response = await self._client.put(one.unit.seller_sku, one.payload)
+        self._sink.put(one.unit.seller_sku, "put", response.raw)
+        own = item_index(index, one)
+        outcome = self._outcome(response, one, own, one.paths, one.submitted, party_secrets(item))
+        return outcome, response.raw
+
+    async def _patch_item(
+        self,
+        item: AdapterListing,
+        one: MappedItem,
+        index: Mapping[str, tuple[str, ...]],
+        choice: PatchChoice,
+        asked: Sequence[str],
+    ) -> tuple[_Outcome, bytes]:
+        """The attributes of `choice`, once; `ListingNotFound` when Amazon has no such item."""
+        sku, scope, blocked = one.unit.seller_sku, choice.scope, choice.blocked
+        patches = [
+            {"op": "replace", "path": f"/attributes/{n}", "value": one.payload["attributes"][n]}
+            for n in choice.names
+        ]
+        body = {"productType": one.payload["productType"], "patches": patches}
+        response = await self._client.patch(sku, body)
+        if response.status == 404:
+            raise ListingNotFound(sku)
+        self._sink.put(sku, "patch", response.raw)
+        own = item_index(index, one)  # SI8 CP-D4: this item's own image slots
+        sent = _sent_paths(one, choice)
+        outcome = self._outcome(response, one, own, scope, sent, party_secrets(item))
+        merged = {f.field: f for f in outcome.item.fields}
+        for path, problem in blocked.items():
+            merged[path] = FieldResult(field=path, status="failed", error=problem)
+        if outcome.applied and "listing" not in merged:
+            # the item was taken: its older refusal is over, so no later retry sends it again
+            over = [p for p in asked if p not in scope]
+            merged.update({p: FieldResult(field=p, status="succeeded") for p in over})
+        outcome.item = outcome.item.model_copy(
+            update={"fields": sorted(merged.values(), key=lambda f: f.field)}
+        )
+        return outcome, response.raw
+
     # ---- the interface ----
 
     async def create_listing(self, item: AdapterListing) -> ListingResult:
@@ -574,7 +664,7 @@ class AmazonAdapter(MarketplaceAdapter):
         applied = 0
         for position, one in enumerate(mapped):
             try:
-                response = await self._client.put(one.unit.seller_sku, one.payload)
+                outcome, raw = await self._put_item(item, one, index)
             except MarketplaceAmbiguous as exc:
                 raise MarketplaceAmbiguous(exc.report, completed=results) from None
             except AdapterError as exc:
@@ -585,19 +675,9 @@ class AmazonAdapter(MarketplaceAdapter):
                 return self._result(
                     item, results, ref=ref, bodies=bodies, transport_error=exc.report
                 )
-            bodies.append(response.raw)
-            self._sink.put(one.unit.seller_sku, "put", response.raw)
-            try:
-                outcome = self._outcome(
-                    response,
-                    one,
-                    item_index(index, one),
-                    one.paths,
-                    one.submitted,
-                    party_secrets(item),
-                )
             except _UnreadableReplyError:
                 raise _unconfirmed(results) from None
+            bodies.append(raw)
             results.append(outcome.item)
             if position == 0:
                 ref = outcome.ref
@@ -626,10 +706,7 @@ class AmazonAdapter(MarketplaceAdapter):
         )
         index = issue_index(item)
         by_sku = {m.unit.seller_sku: m for m in mapped}
-        for sku, paths in per_sku.items():
-            unknown = [p for p in paths if p not in by_sku[sku].paths and not whole_item(sku, [p])]
-            if unknown:
-                raise ValueError("a field path this item does not carry")
+        _require_carried(by_sku, per_sku)
         unmapped = any(e.error_code is ErrorCode.CATEGORY_NOT_MAPPED for e in errors)
         if not is_mapped(item.template) or unmapped:
             return self._blocked(item, [by_sku[s] for s in per_sku], errors)
@@ -639,26 +716,19 @@ class AmazonAdapter(MarketplaceAdapter):
         applied = 0
         ordered = [m for m in mapped if m.unit.seller_sku in per_sku]
         for position, one in enumerate(ordered):
-            own = item_index(index, one)  # SI8 CP-D4: this item's own image slots
-            choice = patch_choice(item, one, index, errors, per_sku[one.unit.seller_sku])
-            scope, blocked, names = choice.scope, choice.blocked, choice.names
-            sent = [p for p in scope if p in one.submitted and p not in blocked]
-            if not names:
-                results.append(_local_item(one.unit, scope, blocked))
+            asked = per_sku[one.unit.seller_sku]
+            choice = patch_choice(item, one, index, errors, asked)
+            if not choice.names:
+                results.append(_local_item(one.unit, choice.scope, choice.blocked))
                 continue
-            patches = [
-                {"op": "replace", "path": f"/attributes/{n}", "value": one.payload["attributes"][n]}
-                for n in names
-            ]
-            body = {"productType": one.payload["productType"], "patches": patches}
             try:
-                response = await self._client.patch(one.unit.seller_sku, body)
+                outcome, raw = await self._patch_item(item, one, index, choice, asked)
             except MarketplaceAmbiguous as exc:
                 raise MarketplaceAmbiguous(exc.report, completed=results) from None
             except AdapterError as exc:
                 if applied == 0:
                     raise type(exc)(exc.report, completed=()) from None
-                results.append(self._failed_item(one.unit, sent, exc.report))
+                results.append(self._failed_item(one.unit, _sent_paths(one, choice), exc.report))
                 results += [
                     self._skipped_item(
                         m.unit,
@@ -673,29 +743,194 @@ class AmazonAdapter(MarketplaceAdapter):
                 return self._result(
                     item, results, ref=ref, bodies=bodies, transport_error=exc.report
                 )
-            if response.status == 404:
-                raise ListingNotFound(one.unit.seller_sku)
-            bodies.append(response.raw)
-            self._sink.put(one.unit.seller_sku, "patch", response.raw)
-            try:
-                outcome = self._outcome(response, one, own, scope, sent, party_secrets(item))
             except _UnreadableReplyError:
                 raise _unconfirmed(results) from None
-            merged = {f.field: f for f in outcome.item.fields}
-            for path, problem in blocked.items():
-                merged[path] = FieldResult(field=path, status="failed", error=problem)
-            if outcome.applied and "listing" not in merged:
-                # the item was taken: its older refusal is over, so no later retry sends it again
-                over = [p for p in per_sku[one.unit.seller_sku] if p not in scope]
-                merged.update({p: FieldResult(field=p, status="succeeded") for p in over})
-            results.append(
-                outcome.item.model_copy(
-                    update={"fields": sorted(merged.values(), key=lambda f: f.field)}
-                )
-            )
+            bodies.append(raw)
+            results.append(outcome.item)
             ref = ref or outcome.ref
             applied += int(outcome.applied)
         return self._result(item, results, ref=ref, bodies=bodies)
+
+    async def send_family(self, item: AdapterListing, plan: Plan, steps: Steps) -> ListingResult:
+        """The items of `plan`, parent first, one write each, with `steps` asked in front of a
+        write and told after it (`adapters.family`).
+
+        - A whole item is checked as a create checks it, a changed one as an update does. Before
+          anything went out one error stops the whole send; later, and beside changed items, it
+          stops only its own item.
+        - A parent refused as a whole item: no whole size goes. The same for a changed parent that
+          is not found; each of those sizes fails with the parent's name.
+        - "Not found" on a change is about that item only; the others go on. All of them not
+          found is `ListingNotFound`, as for one item.
+        - A rate limit or a refused account ends the send: this item and the later ones fail on
+          exactly their planned paths, so the next send takes them. With nothing taken it raises.
+        - An unknown answer, or no connection after the tries `steps` allows, raises."""
+        index = issue_index(item)
+        family, wrong = self._family_items(item, plan, index)
+        if wrong and not steps.started:
+            return self._blocked(item, [one.mapped for one in family.values()], wrong)
+        results: dict[str, ItemResult] = {}
+        said: dict[str, list[str]] = {
+            CLOSED_MESSAGE: [],
+            NOT_SENT_MESSAGE: [],
+            NOT_FOUND_MESSAGE: [],
+        }
+        bodies: list[bytes] = []
+        ref: str | None = None
+        stopped: tuple[str, AdapterError] | None = None
+        no_parent = False
+        lost_parent: str | None = None  # changed, and Amazon does not find it
+        orphans: set[str] = set()
+
+        def refused_some() -> bool:
+            # a refused account is no refused part: its own step comes first, then the same send
+            items = {**steps.answered, **results}
+            return refused_part(
+                one for sku, one in items.items() if not stopped or sku != stopped[0]
+            )
+
+        def left(sku: str, text: str, paths: Sequence[str]) -> ItemResult:
+            said[text].append(sku)
+            message = told([(text, sku)], NAME, item.attempt, refused=refused_some())
+            problem = not_applied(message, ErrorSource.AMAZON_ADAPTER)
+            return failed_item(family[sku].mapped.unit, paths, problem)
+
+        async def send(sku: str, one: _Planned) -> ItemResult:
+            nonlocal ref, stopped
+            try:
+                step = await steps.before(sku)
+                if isinstance(step, ItemResult):
+                    return step
+                if step == "not_shown":
+                    return left(sku, CLOSED_MESSAGE, one.paths)
+                outcome, raw = await self._write(item, one, index, steps)
+            except (RateLimited, AuthExpired, PermissionDenied) as exc:
+                stopped = (sku, exc)
+                if sku in steps.later:  # its earlier write is still the one with no answer
+                    return left(sku, CLOSED_MESSAGE, one.paths)
+                return failed_item(one.mapped.unit, one.paths, exc.report.errors[0])
+            except ListingNotFound:
+                result = left(sku, NOT_FOUND_MESSAGE, ["listing"])
+            except MarketplaceAmbiguous as exc:
+                done = [r for r in results.values() if taken(r)]
+                raise MarketplaceAmbiguous(exc.report, completed=done) from None
+            except _UnreadableReplyError:
+                raise _unconfirmed([r for r in results.values() if taken(r)]) from None
+            else:
+                bodies.append(raw)
+                ref = ref or outcome.ref
+                result = outcome.item
+            await steps.after(result)
+            return result
+
+        for sku in sorted(family, key=lambda s: s in steps.later):
+            one = family[sku]
+            whole = one.choice is None
+            if sku in steps.answered:
+                results[sku] = steps.answered[sku]
+            elif no_parent and whole:
+                results[sku] = self._skipped_item(one.mapped.unit, one.mapped.paths)
+            elif lost_parent is not None and whole:
+                orphans.add(sku)
+                text = NOT_FOUND_MESSAGE.format(name=NAME, skus=lost_parent)
+                problem = not_applied(text, ErrorSource.AMAZON_ADAPTER)
+                results[sku] = failed_item(one.mapped.unit, ["listing"], problem)
+            elif stopped is not None:
+                text = CLOSED_MESSAGE if sku in steps.later else NOT_SENT_MESSAGE
+                results[sku] = left(sku, text, one.paths)
+            elif one.problems and sku not in steps.later:
+                results[sku] = _refused_here(one.mapped, one.problems)
+            elif one.choice is not None and not one.choice.names:
+                results[sku] = _local_item(one.mapped.unit, one.choice.scope, one.choice.blocked)
+            else:
+                results[sku] = await send(sku, one)
+            if one.mapped.unit.item_role == "parent" and whole and not taken(results[sku]):
+                no_parent = True
+            elif one.mapped.unit.item_role == "parent" and _not_found(results[sku]):
+                lost_parent = sku
+                if sku not in said[NOT_FOUND_MESSAGE]:  # an earlier run was told
+                    said[NOT_FOUND_MESSAGE].append(sku)
+        if stopped is not None and not any(taken(r) for r in results.values()):
+            raise type(stopped[1])(stopped[1].report, completed=())
+        if len(said[NOT_FOUND_MESSAGE]) == len(results):  # nothing of the listing is there
+            raise ListingNotFound(item.seller_sku)
+        listed = [] if stopped is None else [stopped[1].report.errors[0]]
+        parts = [(text, names(skus)) for text, skus in said.items() if skus]
+        if parts:
+            message = told(parts, NAME, item.attempt, refused=refused_some())
+            listed.append(not_applied(message, ErrorSource.AMAZON_ADAPTER))
+        apart = {sku for skus in said.values() for sku in skus} | (
+            {stopped[0]} if stopped else set()
+        )
+        apart |= orphans
+        refused = _aggregate(r for sku, r in results.items() if sku not in apart)
+        listed += [f.error for f in refused if f.status == "failed" and f.error is not None]
+        return self._result(
+            item,
+            [results[sku] for sku in family],
+            ref=ref,
+            bodies=bodies,
+            transport_error=None if stopped is None else stopped[1].report,
+            told=listed,
+        )
+
+    def _family_items(
+        self, item: AdapterListing, plan: Plan, index: Mapping[str, tuple[str, ...]]
+    ) -> tuple[dict[str, _Planned], list[ErrorItem]]:
+        """(the planned items, parent first; the errors that stop a send nothing of which went
+        out yet). A new family is checked as one create: any error stops all of it."""
+        changed = {sku: list(paths) for sku, paths in plan.items() if paths is not None}
+        shared = listing_errors(item, definition_guard=True)
+        family: dict[str, _Planned] = {}
+        wrong: list[ErrorItem] = shared
+        full: dict[str, MappedItem] = {}
+        parts: dict[str, MappedItem] = {}
+        errors: list[ErrorItem] = []
+        if len(changed) < len(plan):
+            mapped, errors = build(item, marketplace_id=self._marketplace_id)
+            full = {m.unit.seller_sku: m for m in mapped}
+            if not changed:
+                wrong = errors if any(e.severity is Severity.ERROR for e in errors) else []
+        if changed:
+            mapped, errors = build(
+                item,
+                marketplace_id=self._marketplace_id,
+                schema=False,
+                require_identifier=False,
+                definition_guard=True,
+            )
+            parts = {m.unit.seller_sku: m for m in mapped}
+            _require_carried(parts, changed)
+            if len(changed) == len(plan):  # as `update_listing`: a theme never stops a change
+                shared = [e for e in shared if e.error_code is ErrorCode.CATEGORY_NOT_MAPPED]
+                wrong = errors if shared else []
+        for sku in (u.seller_sku for u in item.units() if u.seller_sku in plan):
+            if sku in changed:
+                choice = patch_choice(item, parts[sku], index, errors, changed[sku])
+                family[sku] = _Planned(parts[sku], changed[sku], choice, shared)
+            else:
+                problems = [*shared, *item_errors(item, full[sku])]
+                family[sku] = _Planned(full[sku], full[sku].paths, None, problems)
+        return family, wrong
+
+    async def _write(
+        self,
+        item: AdapterListing,
+        one: _Planned,
+        index: Mapping[str, tuple[str, ...]],
+        steps: Steps,
+    ) -> tuple[_Outcome, bytes]:
+        """One item's write, tried again only while nothing left Kuinn and `steps` allows it."""
+        tries = 0
+        while True:
+            try:
+                if one.choice is None:
+                    return await self._put_item(item, one.mapped, index)
+                return await self._patch_item(item, one.mapped, index, one.choice, one.paths)
+            except MarketplaceUnavailable:
+                tries += 1
+                if not await steps.again(one.mapped.unit.seller_sku, tries):
+                    raise
 
     async def precheck_catalog(self, item: AdapterListing, *, restrictions: bool) -> PrecheckResult:
         """SI13: the read-only catalog and brand-restriction pre-check (`precheck` module). One
@@ -1338,6 +1573,36 @@ def _dedupe(results: Iterable[FieldResult]) -> list[FieldResult]:
 def _aggregate(items: Iterable[ItemResult]) -> list[FieldResult]:
     """One result per path over every item: failed wins, then succeeded, then skipped."""
     return _dedupe(f for one in items for f in one.fields)
+
+
+def _sent_paths(one: MappedItem, choice: PatchChoice) -> list[str]:
+    return [p for p in choice.scope if p in one.submitted and p not in choice.blocked]
+
+
+def _require_carried(
+    by_sku: Mapping[str, MappedItem], per_sku: Mapping[str, Sequence[str]]
+) -> None:
+    for sku, paths in per_sku.items():
+        if any(p not in by_sku[sku].paths and not whole_item(sku, [p]) for p in paths):
+            raise ValueError("a field path this item does not carry")
+
+
+def _not_found(result: ItemResult) -> bool:
+    """The answer of a change of an item Amazon does not have (`NOT_FOUND_MESSAGE`)."""
+    return any(
+        f.field == "listing"
+        and f.error is not None
+        and f.error.error_code is ErrorCode.SUBMISSION_NOT_APPLIED
+        for f in result.fields
+    )
+
+
+def _refused_here(one: MappedItem, problems: Sequence[ErrorItem]) -> ItemResult:
+    """An item that fails its own check: it is not sent, and nothing else is about it."""
+    by_path: dict[str, ErrorItem] = {}
+    for problem in problems:
+        by_path.setdefault(problem.field, problem)
+    return _local_item(one.unit, sorted({*one.paths, *by_path}), by_path)
 
 
 def _local_item(

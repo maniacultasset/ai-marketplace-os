@@ -1,6 +1,6 @@
 """Which refused listings a corrected price, MRP, country or barcode gives a new version: a `failed` one, or
 one whose version was approved already, whose open refusal names that value, for the size it belongs
-to; never a family the marketplace took only a part of."""
+to; never a family the marketplace took only a part of, where no later send can add a size."""
 
 from __future__ import annotations
 
@@ -33,9 +33,12 @@ async def _resent(
     published: bool = False,
     code: str | None = None,
     state: str = "live",
+    marketplace: str = "amazon",
+    accepted: frozenset[str] = frozenset(),
 ) -> list[list[str]]:
     listing = SimpleNamespace(
         id=uuid.uuid4(),
+        marketplace=marketplace,
         status=status,
         status_reason=reason,
         marketplace_state=state,
@@ -64,12 +67,20 @@ async def _resent(
 
     class Items:
         async def for_listing(self, listing_id: uuid.UUID) -> list[Any]:
-            return [SimpleNamespace()] * items
+            skus = ("FAM", "FAM-S", "FAM-M")[:items]
+            roles = ("parent" if items > 1 else "standalone", "child", "child")
+            return [
+                SimpleNamespace(seller_sku=s, item_role=r)
+                for s, r in zip(skus, roles, strict=False)
+            ]
 
     class Submissions:
         async def listing_has_outcome(self, listing_id: uuid.UUID, outcomes: Any) -> bool:
             assert outcomes == ("partially_accepted",)
             return partial
+
+        async def accepted_skus(self, listing_id: uuid.UUID) -> frozenset[str]:
+            return accepted
 
     async def fact_edit(uow: Any, principal: Any, row: Any, paths: list[str]) -> None:
         made.append(paths)
@@ -172,6 +183,30 @@ async def test_a_barcode_is_left_out_once_the_marketplace_took_the_item(
     assert both == [["facts.mrp"]]
 
 
+@pytest.mark.parametrize(
+    ("product", "accepted", "made"),
+    [
+        (SMALL, {"FAM", "FAM-M"}, True),
+        (SMALL, {"FAM", "FAM-S"}, False),  # taken: only the other size is missing
+        (STYLE_ROW, {"FAM", "FAM-M"}, True),  # its missing size still takes the style's value
+        (STYLE_ROW, {"FAM", "FAM-S", "FAM-M"}, False),
+    ],
+)
+async def test_the_barcode_of_a_family_is_decided_by_size(
+    monkeypatch: pytest.MonkeyPatch, product: Any, accepted: set[str], made: bool
+) -> None:
+    found = await _resent(
+        monkeypatch,
+        product,
+        {"identifier"},
+        SMALL_BARCODE,
+        items=3,
+        partial=True,
+        accepted=frozenset(accepted),
+    )
+    assert found == ([["facts.identifier"]] if made else [])
+
+
 @pytest.mark.parametrize("changed", ["mrp", "country_of_origin"])
 async def test_another_value_never_corrects_a_refusal_about_the_barcode(
     monkeypatch: pytest.MonkeyPatch, changed: str
@@ -227,6 +262,7 @@ async def test_a_version_approved_already_gets_a_new_one(
     assert found == ([["facts.mrp"]] if made else [])
 
 
+@pytest.mark.parametrize("marketplace", ["flipkart", "amazon"])
 @pytest.mark.parametrize(
     ("items", "partial", "reason", "published", "made"),
     [
@@ -238,8 +274,9 @@ async def test_a_version_approved_already_gets_a_new_one(
         (1, True, "publish_partial", False, True),
     ],
 )
-async def test_a_family_taken_only_in_part_is_left_alone(
+async def test_a_family_taken_only_in_part_is_left_alone_where_no_size_can_be_added(
     monkeypatch: pytest.MonkeyPatch,
+    marketplace: str,
     items: int,
     partial: bool,
     reason: str,
@@ -255,5 +292,6 @@ async def test_a_family_taken_only_in_part_is_left_alone(
         partial=partial,
         reason=reason,
         published=published,
+        marketplace=marketplace,
     )
-    assert bool(found) is made
+    assert bool(found) is (made or marketplace == "amazon")

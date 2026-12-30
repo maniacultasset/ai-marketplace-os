@@ -57,6 +57,7 @@ from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 from pydantic import ValidationError
 
+from app.adapters.registry import adds_sizes
 from app.core.errors import ConflictError, InputError, NotFoundError
 from app.core.logging import get_logger
 from app.core.rbac import Principal
@@ -571,17 +572,30 @@ async def _takes_correction(uow: TenantUnitOfWork, listing: Any, fixes: Collecti
     return version is not None and version.approved_at is not None
 
 
-async def keeps_its_barcode(uow: TenantUnitOfWork, listing: Any) -> bool:
-    """The marketplace took the listing, so no send of it carries a barcode any more."""
+async def keeps_its_barcode(
+    uow: TenantUnitOfWork, listing: Any, skus: Collection[str] | None = None
+) -> bool:
+    """The marketplace took the listing, so no send of it carries a barcode any more. A family
+    whose missing sizes a later send makes (`adds_sizes`) is asked by size: `skus`, or None for a
+    value of the style, which is still sent as long as one size was never taken."""
+    if adds_sizes(listing.marketplace):
+        items = await uow.listing_items.for_listing(listing.id)
+        if len(items) > 1:
+            asked = {i.seller_sku for i in items if i.item_role != "parent"}
+            taken = await uow.submissions.accepted_skus(listing.id)
+            return (asked if skus is None else set(skus)) <= taken
     return listing.published_version_id is not None or await uow.submissions.listing_has_outcome(
         listing.id, ("partially_accepted",)
     )
 
 
-async def _carried(uow: TenantUnitOfWork, listing: Any, facts: Sequence[str]) -> list[str]:
-    """The corrected facts the next send of `listing` carries: a barcode only while the
-    marketplace took nothing of it, as an update of an item it has never sends one."""
-    if "identifier" in facts and await keeps_its_barcode(uow, listing):
+async def _carried(
+    uow: TenantUnitOfWork, listing: Any, facts: Sequence[str], product: Any
+) -> list[str]:
+    """The corrected facts of `product` the next send of `listing` carries: a barcode only while
+    the marketplace took nothing of it, as an update of an item it has never sends one."""
+    size = None if product.parent_product_id is None else (product.sku,)
+    if "identifier" in facts and await keeps_its_barcode(uow, listing, size):
         return [key for key in facts if key != "identifier"]
     return list(facts)
 
@@ -598,8 +612,8 @@ async def resend_corrected(
     409 LISTING_BUSY and nothing of the product edit is kept.
 
     Left alone too: an adopted listing, whose update never carries these values, and a family the
-    marketplace took only a part of, where a change cannot make the size it refused
-    (`part_of_family_refused`)."""
+    marketplace took only a part of (`part_of_family_refused`), where no later send can make the
+    size it refused (`adds_sizes`)."""
     facts = sorted(CORRECTABLE.keys() & set(changed))
     if not facts:
         return
@@ -615,7 +629,7 @@ async def resend_corrected(
     for listing in await uow.listings.for_product_for_update(owner):
         if listing.id not in waiting or not await _takes_correction(uow, listing, fixes):
             continue
-        carried = await _carried(uow, listing, facts)
+        carried = await _carried(uow, listing, facts, product)
         own = frozenset[str]().union(*(CORRECTABLE[key] for key in carried))
         if listing.status == "blocked" and not _stopped_later(listing):
             # only another barcode takes that step away
@@ -625,6 +639,8 @@ async def resend_corrected(
         )
         if not any(_corrects(row, product, own) for row in rows):
             continue
-        if await is_adopted(uow, listing.id) or await part_of_family_refused(uow, listing):
+        if await is_adopted(uow, listing.id):
+            continue
+        if not adds_sizes(listing.marketplace) and await part_of_family_refused(uow, listing):
             continue
         await fact_edit(uow, principal, listing, [f"facts.{key}" for key in carried])

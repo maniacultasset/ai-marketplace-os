@@ -189,7 +189,8 @@ def added_up(
     last: LastSend, records: Mapping[str, Items | None], refused: Refused
 ) -> tuple[str, Items]:
     """`(state, items)`: the sends of `last` one over the other, by SKU and attribute. `since`
-    holds when each part was last sent (T66)."""
+    holds when each part was last sent (T66). An item sent `whole` beside changes starts over: it
+    was not on the marketplace before."""
     if any(s.payload_key not in records for s in last.used):
         return NOT_AVAILABLE, {}
     used = list(last.used)
@@ -207,6 +208,9 @@ def added_up(
             def kept(name: str, out: frozenset[str] = out, paths: Any = paths) -> bool:
                 return not out.intersection(paths.get(name) or ())
 
+            full = send.operation in FULL or (isinstance(one, dict) and one.get("whole") is True)
+            if full and send.operation not in FULL:
+                items.pop(sku, None)
             mine = items.setdefault(
                 sku,
                 {"product_type": None, "attributes": {}, "images": [], "paths": {}, "since": {}},
@@ -217,7 +221,7 @@ def added_up(
             slots = [n for n in _part(one, "images", list) if isinstance(n, str) and kept(n)]
             mine["images"] = sorted({*mine["images"], *slots})
             mine["paths"] |= paths
-            names = [*taken, *slots, *(["product_type"] if send.operation in FULL else [])]
+            names = [*taken, *slots, *(["product_type"] if full else [])]
             mine["since"] |= dict.fromkeys(names, send.responded_at)
     return (COMPARED if items else NOT_RECORDED), items
 

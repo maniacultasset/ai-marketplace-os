@@ -3,17 +3,21 @@
 ## The owner decision (2026-11-12)
 
 Run Amazon's `VALIDATION_PREVIEW` on 2 or 3 test listings in the brand that holds the real seller connection, through a
-one-off staff job. `VALIDATION_PREVIEW` asks Amazon to check a listing and saves nothing. Publishing stays off everywhere
-else: `AMAZON_PUBLISH_ENABLED=false` stays in `prod.env`, and the api and the worker never get the dry-run switches.
-ADR-0028 (amendment of 2026-11-12) records the design.
+one-off staff job. `VALIDATION_PREVIEW` asks Amazon to check a listing and saves nothing. The api and the worker never get
+the dry-run switches. ADR-0028 (amendment of 2026-11-12) records the design.
+
+On that day publishing was off in production. It is on now: `prod.env` has `AMAZON_PUBLISH_ENABLED=true` since 2026-11-16,
+and a listing goes to Amazon after a person approves it and presses Publish. This job still publishes nothing: that rests
+on the refusals below, not on the switch.
 
 ## What the job does and does not do
 
 - `deploy.sh prod amazon-preview ...` creates the Cloud Run job `aimos-amazon-preview` (worker identity, shell role,
   `DATABASE_URL` and `AMAZON_CLIENT_SECRET` only, one task, no retry), executes it once, waits, prints the log of this
   execution only, then deletes the job. Any exit after the job is created (a failure, Ctrl-C) deletes it too.
-- Only that job's env has `AMAZON_PUBLISH_ENABLED=true`, `AMAZON_VALIDATION_PREVIEW_ENABLED=true`,
-  `AMAZON_CATALOG_PRECHECK_ENABLED` (true only with `--precheck`) and `AMAZON_PREVIEW_ONEOFF=1`. Any role but the shell
+- That job's env has `AMAZON_PUBLISH_ENABLED=true` (as every role has now), and, alone among the roles,
+  `AMAZON_VALIDATION_PREVIEW_ENABLED=true`, `AMAZON_CATALOG_PRECHECK_ENABLED` (true only with `--precheck`) and
+  `AMAZON_PREVIEW_ONEOFF=1`. Any role but the shell
   refuses to boot with `AMAZON_PREVIEW_ONEOFF`, and the job refuses to run without it.
 - It refuses (nothing sent) unless: the staff email is an active platform admin; the listing is Amazon, not paused or
   archived, in `validated`, `needs_review`, `approved` or `blocked/validation_errors`; its account is `active`; the
@@ -76,8 +80,9 @@ fails the deploy command, after the job is deleted.
    `before 404, preview reply VALID|INVALID, after 404`. Record each issue code in the client notes.
 5. **Repeat** for the second and third listing. Stop at three.
 6. **Confirm nothing stayed behind:**
-   `gcloud run jobs list --region=asia-south1 --project=<project>` shows no `aimos-amazon-preview`, and the api and
-   worker env still has `AMAZON_PUBLISH_ENABLED=false` (`deploy.sh prod status`).
+   `gcloud run jobs list --region=asia-south1 --project=<project>` shows no `aimos-amazon-preview`, and neither
+   the api (`gcloud run services describe`) nor the worker (`gcloud run worker-pools describe`) has
+   `AMAZON_PREVIEW_ONEOFF` in its env.
 
 ## If it prints STOP
 

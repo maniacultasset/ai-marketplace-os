@@ -18,6 +18,9 @@ reach the decrypt path), and it holds no transaction across the marketplace call
 5. After the commit, only when the account went `needs_reconnect`: the `token_refresh_failed`
    alert (S23: a WARNING `alert.token_refresh_failed` log event, one Sentry message and the Slack
    post) with the tenant, account, marketplace and `AUTH_EXPIRED`, once per account per UTC day.
+6. A marketplace that refuses our application (`OAuthAppRefusedError`) says nothing about the
+   seller: the outcome is `transient` (active, retried next pass, no task), and the same alert goes
+   out with `scope=app` and the marketplace's word, once per marketplace per UTC day.
 
 `force=True` (S20 T14; D9, C3) is the adapter's "the marketplace refused this token" refresh: it
 skips only the due check (lock, snapshot and CAS unchanged). If another refresh holds the lock,
@@ -40,6 +43,7 @@ from mkos_schemas.codes import ErrorCode
 
 from app.adapters.credentials import CredentialUnsealError, get_key_unwrapper, unseal
 from app.adapters.oauth import (
+    OAuthAppRefusedError,
     OAuthProtocolError,
     OAuthRejectedError,
     OAuthTransientError,
@@ -159,6 +163,7 @@ async def _refresh_locked(
     outcome: RefreshOutcome
     grant: TokenGrant | None = None
     error_code: ErrorCode | None = None
+    app_refused: str | None = None
     try:
         grant = await client.refresh(tokens.refresh_token)
         outcome = "refreshed"
@@ -166,6 +171,9 @@ async def _refresh_locked(
         outcome = "rejected"
     except OAuthTransientError:
         outcome, error_code = "transient", ErrorCode.MARKETPLACE_UNAVAILABLE
+    except OAuthAppRefusedError as exc:
+        outcome, error_code = "transient", ErrorCode.MARKETPLACE_UNKNOWN_ERROR
+        app_refused = exc.error
     except OAuthProtocolError:
         outcome, error_code = "transient", ErrorCode.MARKETPLACE_UNKNOWN_ERROR
     del tokens
@@ -204,6 +212,18 @@ async def _refresh_locked(
             entity_type=ENTITY,
             entity_id=account_id,
             reason="token_refresh",
+        )
+    if app_refused is not None:
+        # every account fails for this one cause, so the key names the app and no seller
+        now = datetime.now(UTC)
+        await alert(
+            "token_refresh_failed",
+            key=f"app:{snap.marketplace}",
+            window_start=day_window(now),
+            now=now,
+            marketplace=snap.marketplace,
+            scope="app",
+            error_code=app_refused,
         )
     if not hit:
         return "stale"

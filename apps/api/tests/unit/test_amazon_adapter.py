@@ -547,6 +547,22 @@ async def test_amazon_update_family_child_only() -> None:
     assert len(app.state.fake.calls) == 6
 
 
+async def test_family_unknown_size_does_not_stop_the_others() -> None:
+    from tests.unit.test_amazon_send_family import Steps
+
+    app = build_fake()
+    adapter = amazon_adapter(app)
+    sent = amazon_family()
+    await adapter.create_listing(sent)
+    skus = [u.seller_sku for u in sent.units()]
+    app.state.fake.spapi_items.pop((SELLER, skus[2]))
+    app.state.fake.calls.clear()
+    result = await adapter.send_family(sent, {sku: ["content.title"] for sku in skus}, Steps())
+    assert [unquote(c["path"]).rsplit("/", 1)[-1] for c in app.state.fake.calls] == skus
+    failed = [i.seller_sku for i in result.items if i.fields[0].status == "failed"]
+    assert failed == [skus[2]] and result.status == "partially_published"
+
+
 async def test_amazon_replay_same_outcome() -> None:
     app = build_fake()
     adapter = amazon_adapter(app)

@@ -62,6 +62,7 @@ from mkos_schemas.enums import ErrorSource, JobKind, JobState, RetryClass
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
 from app.adapters.base import whole_item
+from app.adapters.registry import adds_sizes
 from app.core.config import get_settings
 from app.core.errors import ConflictError, DomainError, InputError, NotFoundError
 from app.core.flags import (
@@ -369,13 +370,22 @@ async def _require_version_category(uow: TenantUnitOfWork, listing: Any) -> None
         )
 
 
+async def _adds_items(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """The next send makes an item of the family (`workers.publish._adding`)."""
+    if not adds_sizes(listing.marketplace):
+        return False
+    skus = {i.seller_sku for i in await uow.listing_items.for_listing(listing.id)}
+    return len(skus) > 1 and not skus <= await uow.submissions.accepted_skus(listing.id)
+
+
 async def keywords_refusal(uow: TenantUnitOfWork, listing: Any, mode: Mode) -> ErrorReport | None:
     """The approve's byte-limit refusal of the approved version (`review.full_keywords`), or None
     when the value fits or this publish does not send it. What is sent, as the job plans it
     (`workers.publish._plan_new`):
 
     - a create or a full update sends the whole listing, the keyword value included;
-    - a retry that resends only the failed fields sends the keywords when one of them failed;
+    - a retry that resends only the failed fields sends the keywords when one of them failed, or
+      when it adds an item the marketplace never took, which goes out whole;
     - an adopted listing sends its published -> approved text diff, so older keywords that the
       new version did not change never refuse it."""
     version = await uow.listing_versions.get(listing.id, listing.approved_version_id)
@@ -396,6 +406,8 @@ async def keywords_refusal(uow: TenantUnitOfWork, listing: Any, mode: Mode) -> E
         payload = await uow.field_results.retry_payload(listing.id, version.id)
         failed = frozenset(path for paths in payload.values() for path in paths)
         whole = any(whole_item(sku, paths) for sku, paths in payload.items())
+        if sent is None and not whole:
+            whole = await _adds_items(uow, listing)
         if failed and not whole:  # a refusal that named no field sends all of it again
             sent = failed if sent is None else sent & failed
     if sent is None or any(blocks_adopted(item.field, sent) for item in report.blocking):

@@ -77,6 +77,28 @@ def test_a_corrected_field_replaces_the_refused_one() -> None:
     assert _values(items) == {"item_name": "Kurta", "material": "Cotton", "pattern": "Solid"}
 
 
+def test_a_size_added_later_is_compared_and_the_others_keep_their_record() -> None:
+    sends = [_send(1, "create", "partially_accepted"), _send(2, "patch", "live")]
+    records = {
+        "key-1": {SKU: _item(item_name="Kurta", pattern="Solid"), "CHK-2": _item(size="Old")},
+        "key-2": {
+            SKU: _item(item_name="Kurta set"),
+            "CHK-2": {**_item(item_name="Kurta set M", material="Cotton"), "whole": True},
+        },
+    }
+    refused = {(sends[0].id, "CHK-2"): frozenset({"content.title", "attributes.fabric_type"})}
+    state, items = added_up(last_send(sends), records, {(sends[0].id, SKU): frozenset(), **refused})
+    assert state == "compared"
+    assert _values(items) == {"item_name": "Kurta set", "pattern": "Solid"}
+    # nothing of a size the marketplace refused was there before it was added
+    assert _values(items, "CHK-2") == {"item_name": "Kurta set M", "material": "Cotton"}
+    at = [s.responded_at for s in sends]
+    assert items[SKU]["since"] == {"product_type": at[0], "pattern": at[0], "item_name": at[1]}
+    assert items["CHK-2"]["since"] == dict.fromkeys(
+        ("product_type", "item_name", "material"), at[1]
+    )
+
+
 def test_a_refused_field_that_was_not_sent_again_is_not_compared() -> None:
     sends = [_send(1, "create", "partially_accepted"), _send(2, "patch", "live")]
     records = {

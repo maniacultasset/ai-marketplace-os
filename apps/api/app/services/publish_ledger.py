@@ -28,14 +28,14 @@ one `Decision`, and the persist step writes it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
 from mkos_schemas.enums import ErrorClass, ErrorSource, ItemMarketplaceState
 from mkos_schemas.errors import ErrorItem, ErrorReport
-from mkos_schemas.publish import ListingResult
+from mkos_schemas.publish import ItemResult, ListingResult
 
 Outcome = Literal["accepted", "partially_accepted", "rejected", "error", "pending"]
 JobStatus = Literal["succeeded", "partial", "failed", "retry"]
@@ -105,10 +105,13 @@ def _written_state(state: ItemMarketplaceState) -> ItemMarketplaceState:
     return ItemMarketplaceState.PROCESSING if state is ItemMarketplaceState.LIVE else state
 
 
-def _rows(result: ListingResult) -> tuple[tuple[FieldRow, ...], tuple[ItemState, ...]]:
+def item_rows(
+    results: Iterable[ItemResult],
+) -> tuple[tuple[FieldRow, ...], tuple[ItemState, ...]]:
+    """The verdicts and the states of `results`, as they are stored."""
     rows: list[FieldRow] = []
     items: list[ItemState] = []
-    for item in result.items:
+    for item in results:
         items.append(
             ItemState(item.seller_sku, _written_state(item.marketplace_state), item.external_id)
         )
@@ -130,7 +133,7 @@ def _task(blocking: Sequence[ErrorItem]) -> Task | None:
 
 
 def route_result(result: ListingResult, *, attempt: int) -> Decision:
-    rows, items = _rows(result)
+    rows, items = item_rows(result.items)
     ref, external = result.submission_ref, result.external_id
     if result.status == "published":
         return Decision(

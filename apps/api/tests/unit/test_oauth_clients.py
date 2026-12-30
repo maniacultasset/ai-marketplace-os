@@ -232,6 +232,36 @@ async def test_refresh_invalid_grant_is_rejected(fake: Starlette) -> None:
         await _client("amazon").refresh(refresh)
 
 
+@pytest.mark.parametrize("error", ["invalid_client", "unauthorized_client"])
+async def test_a_refused_app_is_its_own_outcome(use_app: Callable[[Any], None], error: str) -> None:
+    """The marketplace refuses our application, not the seller's grant: never `OAuthRejectedError`,
+    and still an `OAuthProtocolError` for a caller that does not tell them apart."""
+    from app.adapters.oauth import OAuthAppRefusedError, OAuthProtocolError
+
+    async def refuse(request: Request) -> Response:
+        return JSONResponse({"error": error}, status_code=401)
+
+    use_app(Starlette(routes=[Route("/amazon/token", refuse, methods=["POST"])]))
+    with pytest.raises(OAuthAppRefusedError) as info:
+        await _client("amazon").refresh(SecretStr("Atzr|x"))
+    assert isinstance(info.value, OAuthProtocolError) and info.value.error == error
+
+
+@pytest.mark.parametrize("error", ["invalid_request", "unsupported_grant_type", 3, None])
+async def test_another_4xx_does_not_blame_the_app(
+    use_app: Callable[[Any], None], error: Any
+) -> None:
+    from app.adapters.oauth import OAuthAppRefusedError, OAuthProtocolError
+
+    async def refuse(request: Request) -> Response:
+        return JSONResponse({"error": error}, status_code=400)
+
+    use_app(Starlette(routes=[Route("/amazon/token", refuse, methods=["POST"])]))
+    with pytest.raises(OAuthProtocolError) as info:
+        await _client("amazon").refresh(SecretStr("Atzr|x"))
+    assert not isinstance(info.value, OAuthAppRefusedError)
+
+
 async def test_refresh_5xx_is_transient(fake: Starlette) -> None:
     from app.adapters.oauth import OAuthTransientError
 

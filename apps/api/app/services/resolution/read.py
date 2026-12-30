@@ -16,7 +16,9 @@ of each issue row the inbox shows.
 - `state_of(facts)` (pure): the precedence `live` > `fixing` > `checking` > `resubmitted` >
   `stopped` > `needs_marketplace` > `needs_you` > `fix_ready` > `idle`. A generation that failed
   (`failed/generation_failed`) with blocking rows open is `stopped` too, after `needs_you` (its
-  next step `regenerate`), so a fix job that ended with no version never reads `idle`.
+  next step `regenerate`), so a fix job that ended with no version never reads `idle`. A family
+  whose last send of a version still waits for an item is `needs_you` before `resubmitted`: no
+  send of that version follows.
 - `attempts(...)` (pure): one `precheck` per dry-run job and one per submission, newest first,
   at most 10. An attempt's window runs from its start to the next attempt's start: its failures
   are the ERROR rows first seen in it (the dry run's channel and version for a pre-check, the
@@ -36,7 +38,10 @@ from datetime import datetime
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
+from mkos_schemas.enums import JobKind
 
+from app.adapters.base import MAX_ATTEMPTS as MAX_SENDS
+from app.adapters.registry import adds_sizes
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
 from app.core.seller_text import without_api_text
@@ -53,7 +58,7 @@ from app.services.resolution.plan import (
     cause_of,
     label,
 )
-from app.services.status_sync import MAX_POLLS, WAITING
+from app.services.status_sync import MAX_POLLS, WAITING, only_parent_refused
 
 MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
@@ -108,6 +113,38 @@ PARTLY_SENT_TEXT: Final = (
     "The marketplace accepted only a part of this listing. Kuinn cannot send the rest again yet. "
     "Fix it in your seller account on the marketplace, or ask Kuinn support."
 )
+PARTLY_SENT_ADDS_TEXT: Final = (
+    "The marketplace accepted only a part of this listing. Correct what it refused, then approve "
+    "and send. Kuinn adds the missing sizes and sends changes for the others."
+)
+"""Where a later send can make a missing size (`registry.adds_sizes`)."""
+SEND_WAITS_TEXT: Final = (
+    "Kuinn does not have an answer for every item of this listing yet. Wait 5 minutes, then press "
+    "Publish. Kuinn looks first and sends only what is missing."
+)
+LAST_SEND_OPEN_TEXT: Final = (
+    "Kuinn does not have an answer for every item of this listing, and this version was sent 3 "
+    "times, so it cannot be sent again. Edit the text and save it as a new version, then approve "
+    "and send it. Kuinn looks first and adds what is missing."
+)
+LAST_SEND_CLOSED_TEXT: Final = (
+    "This version was sent 3 times, so it cannot be sent again. Edit the text and save it as a new "
+    "version, then approve and send it. Kuinn looks first and adds what is missing."
+)
+LAST_SEND_REFUSED_TEXT: Final = (
+    "This version was sent 3 times, so it cannot be sent again. First correct what was refused. "
+    "Then edit the text and save it as a new version, and approve and send it."
+)
+"""A corrected detail makes no version by itself any more, so the text is edited after it."""
+MAIN_REFUSED_TEXT: Final = (
+    "Amazon refused the main item of this listing, and no size is on sale now. {first} edit the "
+    "text and save it as a new version, and approve and send it. Kuinn keeps looking."
+)
+"""The version Amazon has is never sent again as it is, so a new one is the step that works."""
+MAIN_REFUSED_OPEN: Final = "First open the problem to see what is wrong. Then"
+MAIN_REFUSED_TASK: Final = "First do what the open task says. Then"
+MAIN_REFUSED_QUESTION: Final = "First answer the open question. Then"
+MAIN_REFUSED_FIX: Final = "Kuinn has a fix ready. To send it,"
 
 
 # ---- labels ----
@@ -396,8 +433,25 @@ class ReadFacts:
     before the send): no version is approved twice, so only a new one goes on."""
     partly_sent: bool = False
     """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
+    last_send_open: bool = False
+    """A `failed` family whose version had its last send, and that send still waits for an item:
+    Publish is refused (`publish_gate`), and the send of a new version closes it."""
+    send_waits: bool = False
+    """A `failed` family whose newest send still waits for an item, and the version may be sent
+    again: Publish looks first and goes on with that send."""
+    last_send_closed: bool = False
+    """A `blocked` family whose version had its last send, and that send ended with a part of it
+    not taken: Publish is refused, and only a new version goes on."""
+    last_send_refused: bool = False
+    """That last send was refused in part, so the same content would be refused again."""
+    adds_sizes: bool = False
+    """A later send of the family makes the sizes the marketplace never took."""
     barcode_kept: bool = False
     """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
+    main_refused: bool = False
+    """A published family that is not for sale for its main item alone (`only_parent_refused`)."""
+    other_errors: bool = False
+    """An open ERROR row Kuinn has no repair for."""
     unconfirmed_by: str | None = None
     """The marketplace's name, when a published listing had every counted read and the marketplace
     has not said yet that it is there or that it is refused."""
@@ -412,6 +466,12 @@ def state_of(f: ReadFacts) -> str:
         return "fixing"
     if f.live_preview or (f.remote_check_status == "pending" and f.live_status_sync):
         return "checking"
+    if f.last_send_open:
+        return "needs_you"  # also after Kuinn's own resend: nothing goes on by itself
+    if f.last_send_closed and not _own_way(f):
+        return "needs_you"
+    if f.send_waits and not f.seller_tasks:
+        return "idle"  # what an older send was refused for is in this one: no answer yet
     if (
         f.latest_submission is not None
         and f.latest_submission[0] == "system"
@@ -439,8 +499,28 @@ def state_of(f: ReadFacts) -> str:
     return "idle"
 
 
+def _own_way(f: ReadFacts) -> bool:
+    """The seller's action of an open refusal makes the new version itself, or names that step."""
+    return f.seller_action == "recategorize" or (
+        f.seller_action == "edit_identifier" and f.barcode_kept
+    )
+
+
+def _main_refused_text(f: ReadFacts) -> str:
+    first = MAIN_REFUSED_OPEN
+    if f.seller_tasks:
+        first = MAIN_REFUSED_QUESTION
+    elif f.marketplace_tasks:
+        first = MAIN_REFUSED_TASK
+    elif f.waiting_repairs and not f.other_errors:
+        first = MAIN_REFUSED_FIX
+    return MAIN_REFUSED_TEXT.format(first=first)
+
+
 def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
     if state == "live":
+        if f.main_refused:
+            return {"kind": "none", "text": _main_refused_text(f)}
         if f.waiting_repairs:
             fields = ", ".join(sorted(set(f.waiting_repairs)))[:200]
             return {
@@ -483,10 +563,15 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             "task_ids": list(f.marketplace_tasks)[:20],
             "text": "This needs a step outside Kuinn first. The task says what to do.",
         }
+    if state == "needs_you" and f.last_send_closed and not f.seller_tasks and not _own_way(f):
+        text = LAST_SEND_REFUSED_TEXT if f.last_send_refused else LAST_SEND_CLOSED_TEXT
+        return {"kind": "edit_content", "text": text}
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
         if f.seller_action == "edit_identifier" and f.barcode_kept:
             return {"kind": f.seller_action, "text": BARCODE_STOPPED_TEXT}
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
+    if state == "needs_you" and f.last_send_open and not f.seller_tasks:
+        return {"kind": "edit_content", "text": LAST_SEND_OPEN_TEXT}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
         if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
             return {
@@ -517,8 +602,10 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             "kind": "approve",
             "text": "Kuinn prepared a fix. Another team member approves and resends it.",
         }
+    if f.send_waits:
+        return {"kind": "none", "text": SEND_WAITS_TEXT}
     if f.partly_sent:
-        return {"kind": "none", "text": PARTLY_SENT_TEXT}
+        return {"kind": "none", "text": PARTLY_SENT_ADDS_TEXT if f.adds_sizes else PARTLY_SENT_TEXT}
     return {"kind": "none"}
 
 
@@ -704,12 +791,16 @@ def attempts(
 # ---- the read ----
 
 
+async def _is_family(uow: TenantUnitOfWork, listing: Any) -> bool:
+    return len(await uow.listing_items.for_listing(listing.id)) > 1
+
+
 async def part_of_family_refused(uow: TenantUnitOfWork, listing: Any) -> bool:
     """A family (several items) the marketplace took only in part, now or at any send before it
-    accepted the whole. Every later send is a change, and a change cannot make a size the
-    marketplace never made. Read from the submissions: the status sync puts an unseen size back
-    to `processing`."""
-    if len(await uow.listing_items.for_listing(listing.id)) < 2:
+    accepted the whole. Unless a later send can add a size (`registry.adds_sizes`), it is a change,
+    and a change cannot make one the marketplace never made. Read from the submissions: the status
+    sync puts an unseen size back to `processing`."""
+    if not await _is_family(uow, listing):
         return False
     if listing.status_reason == "publish_partial":
         return True
@@ -750,9 +841,26 @@ async def _asked_action(
 async def _barcode_kept(uow: TenantUnitOfWork, listing: Any, rows: Sequence[Any]) -> bool:
     from app.services.listing_edit import about_barcode, keeps_its_barcode
 
-    if not any(r.source in ADAPTER_SOURCES and about_barcode(r) for r in rows):
+    barcode = [r for r in rows if r.source in ADAPTER_SOURCES and about_barcode(r)]
+    if not barcode:
         return False
-    return await keeps_its_barcode(uow, listing)
+    # an issue a read opened knows its item; of one a send opened the answers of the sends say which
+    # sizes it is about. With neither it may be about any size
+    verdicts = await uow.field_results.newest_on(listing.id, "facts.identifier")
+    about = {sku for sku, status in verdicts.items() if status == "failed"}
+    read = {getattr(r, "listing_item_id", None) for r in barcode}
+    if read != {None} and (about or None not in read):
+        items = await uow.listing_items.for_listing(listing.id)
+        about |= {i.seller_sku for i in items if i.id in read}
+    return await keeps_its_barcode(uow, listing, about or None)
+
+
+async def _another_item(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """The listing's last publish job stopped at a SKU that may not be Kuinn's: it names the step
+    in the seller's account, and waiting changes nothing."""
+    job_id = await uow.listings.latest_job_id(listing.id, JobKind.LISTING_PUBLISH)
+    job = None if job_id is None else await uow.job_runs.get_by_id(job_id)
+    return job is not None and job.error_code == ErrorCode.SKU_CONFLICT.value
 
 
 async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
@@ -789,6 +897,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     fix_job_ids = {j.id for j in jobs if _is_fix_job(j)}
     current = versions.get(listing.current_version_id) if listing.current_version_id else None
     latest = submissions[0] if submissions else None
+    adds = adds_sizes(listing.marketplace) and await _is_family(uow, listing)
     facts = ReadFacts(
         status=listing.status,
         status_reason=listing.status_reason,
@@ -818,6 +927,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
         waiting_repairs=tuple(
             i.field_path for i in open_errors if lanes.get(i.id, ("",))[0] == "auto_repair"
         ),
+        other_errors=any(lanes.get(i.id, ("",))[0] != "auto_repair" for i in open_errors),
         seller_action=await _asked_action(uow, listing, open_errors, lanes, latest),
         answer_ready=(
             current is not None
@@ -827,7 +937,10 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and listing.status in ("validated", "needs_review")
             and latest is not None
             and latest.listing_version_id != listing.current_version_id
-            and latest.outcome in ("rejected", "error")
+            and (
+                latest.outcome in ("rejected", "error")
+                or (adds and latest.outcome == "partially_accepted")
+            )
         ),
         approved_before=(
             current is not None
@@ -839,9 +952,38 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             listing.status == "failed"
             and latest is not None
             and not report_retryable(latest.error_report_json)
+            and not (adds and latest.outcome == "pending")
             and await part_of_family_refused(uow, listing)
         ),
+        send_waits=(
+            adds
+            and listing.status == "failed"
+            and latest is not None
+            and latest.outcome == "pending"
+            and latest.attempt < MAX_SENDS
+            and latest.listing_version_id == listing.approved_version_id
+            and not await _another_item(uow, listing)
+        ),
+        last_send_closed=(
+            adds
+            and (listing.status, listing.status_reason) == ("blocked", "publish_attempts_exhausted")
+        ),
+        last_send_refused=latest is not None and not report_retryable(latest.error_report_json),
+        last_send_open=(
+            adds
+            and listing.status == "failed"
+            and latest is not None
+            and latest.outcome == "pending"
+            and latest.attempt >= MAX_SENDS
+            and latest.listing_version_id == listing.approved_version_id
+        ),
+        adds_sizes=adds,
         barcode_kept=await _barcode_kept(uow, listing, open_errors),
+        main_refused=(
+            adds
+            and bool(open_errors)
+            and only_parent_refused(listing, await uow.listing_items.for_listing(listing.id))
+        ),
         unconfirmed_by=(
             listing.marketplace.capitalize()
             if listing.status == "published"

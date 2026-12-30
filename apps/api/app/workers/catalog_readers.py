@@ -30,7 +30,7 @@ from app.adapters.base import (
     PermissionDenied,
 )
 from app.adapters.snapshots import CatalogExport, ExportStatus, ListingsBatch, ReadBudget
-from app.workers.readers import AccountInactive, ReadFailed
+from app.workers.readers import AccountInactive, AccountRefused, ReadFailed
 
 __all__ = [
     "AccountInactive",
@@ -44,11 +44,6 @@ __all__ = [
 ]
 
 CatalogReaderFactory = Callable[[uuid.UUID, uuid.UUID], Awaitable[MarketplaceAdapter]]
-
-
-class AccountRefused(ReadFailed):
-    """The marketplace refuses the account or the app for it (403): a retry in a minute is refused
-    too."""
 
 
 class ExportUnreadable(Exception):  # noqa: N818 - a signal to the import job

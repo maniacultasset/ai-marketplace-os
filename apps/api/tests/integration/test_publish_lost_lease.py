@@ -16,6 +16,7 @@ from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .publish_support import approved
 from .test_first_send_existing_sku import Killed, Wire, _outcomes, _run, _start
+from .test_publish_identifiers import _family
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz"]
@@ -134,3 +135,34 @@ async def test_a_job_that_keeps_its_lease_sends_once(
     job_id = await _start(api, amz, made)
     assert await _run(job_id) == "ended"
     _one_send(amz, made, job_id)
+
+
+async def test_a_run_that_loses_its_lease_between_two_items_writes_no_other(
+    api: httpx.AsyncClient, amz: AmzWorld, gate: Gate
+) -> None:
+    parent, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=parent)
+    job_id = await _start(api, amz, made)
+    third: list[tuple[asyncio.Event, asyncio.Event]] = []
+    two_sent, left = asyncio.Event(), [None, None]
+
+    def second(request: httpx.Request) -> None:
+        if request.method == "PUT" and left:
+            left.pop()
+            if not left:
+                third.append(gate.hold("PUT"))
+                two_sent.set()
+
+    gate.fault = second
+    first = asyncio.create_task(_run(job_id))
+    await _reached(two_sent)
+    ((arrived, go_on),) = third
+    await _reached(arrived)
+    await _lose_lease(amz, job_id)
+    go_on.set()
+    assert await first == "ended"
+    assert amz.writes() == 3  # the one in hand, and nothing after it
+    assert await _run(job_id) == "ended"
+    puts = [c["path"].rsplit("/", 1)[1] for c in amz.state.calls if c["method"] == "PUT"]
+    assert sorted(puts) == sorted([parent, *kids])
+    assert _outcomes(amz, made) == [(1, "create", "accepted", None)]
