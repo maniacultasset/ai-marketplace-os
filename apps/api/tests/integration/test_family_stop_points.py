@@ -20,7 +20,8 @@ import pytest
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .publish_support import approved
-from .review_support import Made
+from .review_support import Made, edited
+from .test_corrected_fact_resend import _approve
 from .test_first_refusals import _sku
 from .test_first_send_existing_sku import (
     Killed,
@@ -100,6 +101,14 @@ async def _new(amz: AmzWorld) -> Family:
     ]
     assert sorted(order) == sorted(kids)
     return Family(made, parent, order)
+
+
+async def _new_words(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> Made:
+    """The seller's next version, approved: a new title, which every item of a family shows."""
+    current = amz.pub.listing(made.listing_id)["current_version_id"]
+    newer = await edited(api, amz.world, Made(made.listing_id, current, made.job_id))
+    assert (await _approve(api, amz, newer))["http_status"] == 200
+    return newer
 
 
 def _ends(
@@ -471,7 +480,7 @@ async def _one_size_missing(
     assert await _run(await _start(api, amz, one.made)) == "ended"
     assert _outcomes(amz, one.made)[-1][2] == "partially_accepted"
     amz.state.spapi_invalid.clear()
-    one.made = await _new_version(amz.pub, one.made)
+    one.made = await _new_words(api, amz, one.made)
     line.asked.clear()
     line.bodies.clear()
     return one, late, await _start(api, amz, one.made)
@@ -487,7 +496,7 @@ async def test_a_missing_size_goes_whole_and_the_others_as_a_change(
     assert "listing" in amz.pub.submissions(one.made.listing_id)[-1]["field_paths"]
     _published(amz, one)
     # it is there now: the next version is a change of every item
-    one.made = await _new_version(amz.pub, one.made)
+    one.made = await _new_words(api, amz, one.made)
     line.asked.clear()
     assert await _run(await _start(api, amz, one.made)) == "ended"
     assert line.count() == {} and line.count("PATCH") == one.once()
@@ -549,7 +558,7 @@ async def test_no_size_is_added_to_a_parent_that_is_not_there(
     one, late, job_id = await _one_size_missing(api, amz, line)
     await amz.control(spapi_deleted=[one.parent])
     assert await _run(job_id) == "ended"
-    assert line.count() == {} and line.count("PATCH") == one.once(late)
+    assert line.count() == {} and line.count("PATCH") == one.once(late, one.parent)
     assert _outcomes(amz, one.made)[-1][1:3] == ("patch", "partially_accepted")
     assert _refused_paths(amz, one) == {one.parent: {"listing"}, late: {"listing"}}
     report = amz.pub.submissions(one.made.listing_id)[-1]["error_report_json"]
@@ -585,7 +594,7 @@ async def _published_then_changed(
     """An accepted family and the job of its next version."""
     one = await _new(amz)
     assert await _run(await _start(api, amz, one.made)) == "ended"
-    one.made = await _new_version(amz.pub, one.made)
+    one.made = await _new_words(api, amz, one.made)
     line.asked.clear()
     line.bodies.clear()
     return one, await _start(api, amz, one.made)
@@ -603,7 +612,8 @@ async def test_a_rate_limit_after_a_refused_change_keeps_every_other_change(
     assert await _run(job_id) == "retry"
     kept = _refused_paths(amz, one)
     assert set(kept) == set(one.skus)
-    assert {"content.title", "facts.selling_price"} <= kept[one.sizes[-1]]
+    assert "content.title" in kept[one.sizes[-1]]
+    assert "facts.selling_price" not in kept[one.sizes[-1]]  # it did not change
     line.fault = lambda _r: None
     amz.state.spapi_invalid.clear()
     line.asked.clear()
@@ -824,20 +834,21 @@ async def test_a_size_the_marketplace_does_not_find_does_not_stop_the_others(
     lost = one.sizes[1]
     await amz.control(spapi_deleted=[lost])
     assert await _run(job_id) == "ended"
-    assert line.count("PATCH") == one.once() and line.count() == {}
+    assert line.count("PATCH") == one.once(lost) and line.count() == {}
     assert _outcomes(amz, one.made)[-1][2] == "partially_accepted"
     assert _refused_paths(amz, one) == {lost: {"listing"}}
     report = json.dumps(amz.pub.submissions(one.made.listing_id)[-1]["error_report_json"])
     assert f"Amazon does not find {lost}, so their change was not made." in report
 
 
-async def test_a_family_that_is_not_there_at_all_ends_as_before(
+async def test_a_family_that_is_not_there_at_all_gets_no_change(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line
 ) -> None:
     one, job_id = await _published_then_changed(api, amz, line)
     await amz.control(spapi_deleted=one.skus)
     assert await _run(job_id) == "ended"
-    assert _outcomes(amz, one.made)[-1] == (1, "update", "error", "SUBMISSION_NOT_APPLIED")
+    assert line.asked == [] and len(_outcomes(amz, one.made)) == 1
+    assert _said(amz, job_id)[1] == "SUBMISSION_NOT_APPLIED"
 
 
 # ---- a look by itself ----
@@ -904,7 +915,7 @@ async def test_a_newer_version_closes_the_older_send_from_its_items(
     assert await _taken_up_again(amz, job_id) == "retry"
     assert await _run(job_id) == "ended"
     line.fault = lambda _r: None
-    newer = await _new_version(amz.pub, one.made)
+    newer = await _new_words(api, amz, one.made)
     assert await _run(await _start(api, amz, newer)) == "ended"
     assert _outcomes(amz, newer)[0] == (1, "create", "partially_accepted", "API_REJECTED_PARTIAL")
     assert line.count() == one.once()

@@ -13,10 +13,18 @@ from app.core.config import get_settings
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .test_family_long_path import _add_size, _refuses
-from .test_family_stop_points import Family, Line, _last, _new, _older, _published, line
+from .test_family_stop_points import (
+    Family,
+    Line,
+    _last,
+    _new,
+    _new_words,
+    _older,
+    _published,
+    line,
+)
 from .test_family_third_send import STEP, _press, _step, _two_throttled
 from .test_first_send_existing_sku import _outcomes
-from .test_publish_identifiers import _new_version
 from .test_status_sync_not_buyable import _sync
 from .test_unanswered_send_reads import READER, WRITER, _gap, _later, _near, _state
 
@@ -67,7 +75,7 @@ async def _added_late(
         await _sync(amz.pub, one.made.listing_id)
         assert amz.pub.listing(one.made.listing_id)["live_confirmed_at"] is not None
         late = await _add_size(api, amz, one)
-    one.made = await _new_version(amz.pub, one.made)
+    one.made = await _new_words(api, amz, one.made)
     await _lost(api, amz, line, one, late)
     assert _outcomes(amz, one.made)[-1][1:3] == ("patch", "pending")
     return one, late
@@ -157,7 +165,7 @@ async def test_a_change_with_no_answer_is_not_looked_for(
     """The item was there before, so finding it says nothing about the change."""
     one = await _new(amz)
     await _press(api, amz, one.made)
-    one.made = await _new_version(amz.pub, one.made)
+    one.made = await _new_words(api, amz, one.made)
     amz.pub.conn.execute(
         "UPDATE listings SET next_sync_at = NULL WHERE id = %s", [one.made.listing_id]
     )
@@ -179,7 +187,7 @@ async def test_a_look_leaves_an_item_that_was_never_sent_to_a_person(
     amz.pub.conn.execute(
         "UPDATE listings SET next_sync_at = NULL WHERE id = %s", [one.made.listing_id]
     )
-    one.made = await _new_version(amz.pub, one.made)
+    one.made = await _new_words(api, amz, one.made)
     _older(amz)
     later = one.sizes[2]
     line.drop.add(late)
