@@ -17,7 +17,7 @@ from app.adapters.amazon.precheck import (
     from_restrictions,
     link_in,
 )
-from app.adapters.base import AdapterItem, AdapterListing
+from app.adapters.base import AdapterItem, AdapterListing, PrecheckResult
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mkos_schemas.enums import Severity
@@ -212,10 +212,18 @@ def test_round3_the_catalog_verdict_never_depends_on_amazons_order(
         assert a_items[0].severity is Severity.ERROR
 
 
-def test_no_hit_and_garbage_give_nothing() -> None:
+def test_no_hit_and_an_unreadable_entry_give_nothing() -> None:
     sent = amazon_item()
-    for reply in ([], None, "x", [{"asin": 3}], [{"asin": "B0/ABCDEF1", "identifiers": []}]):
+    for reply in ([], [{"asin": 3}], [{"asin": "B0/ABCDEF1", "identifiers": []}]):
         assert from_catalog(sent, sent.units(), reply) == ([], [], [])
+
+
+@pytest.mark.parametrize("reply", [None, "x", {}])
+def test_a_search_with_no_list_of_products_is_no_answer(reply: Any) -> None:
+    """It never reads as "nobody has this barcode"."""
+    sent = amazon_item()
+    with pytest.raises(ValueError, match="no list"):
+        from_catalog(sent, sent.units(), reply)
 
 
 # ---- from_restrictions ----
@@ -246,10 +254,85 @@ def test_restriction_is_an_error_with_the_link(code: str) -> None:
     assert link_in(item.message) == "https://sellercentral.amazon.in/hz/approval?asin=B0X"
 
 
-def test_unknown_reason_gives_nothing() -> None:
-    assert from_restrictions(_reply("SOMETHING_ELSE")) == []
+def test_no_restriction_gives_nothing() -> None:
     assert from_restrictions({"restrictions": []}) == []
-    assert from_restrictions("garbage") == []
+
+
+@pytest.mark.parametrize(
+    ("code", "raw"),
+    [
+        ("SOMETHING_ELSE", "restriction:SOMETHING_ELSE"),
+        ("not a code\x07", "restriction:unknown"),
+        (None, "restriction:unknown"),
+    ],
+)
+def test_an_unknown_reason_warns_with_amazons_words(code: Any, raw: str) -> None:
+    (item,) = from_restrictions(_reply(code))
+    assert (item.field, item.severity, item.raw_code) == ("listing", Severity.WARNING, raw)
+    assert "You need approval." in item.message and "\x07" not in item.message
+    assert link_in(item.message) is not None
+
+
+def test_an_unknown_reason_is_scrubbed_and_cut() -> None:
+    reply = _reply("SOMETHING_ELSE")
+    reply["restrictions"][0]["reasons"][0]["message"] = "Atza|SECRETVALUE1234 " + "x" * 9000
+    (item,) = from_restrictions(reply, secrets=["Atza|SECRETVALUE1234"])
+    assert "SECRETVALUE1234" not in item.message and len(item.message) <= 1000
+
+
+def test_a_restriction_with_no_reason_warns() -> None:
+    (item,) = from_restrictions({"restrictions": [{"conditionType": "new_new"}]})
+    assert (item.severity, item.raw_code) == (Severity.WARNING, "restriction:unknown")
+
+
+@pytest.mark.parametrize("reply", ["garbage", None, {}, {"errors": [{"code": "InvalidInput"}]}])
+def test_a_restriction_reply_with_no_list_says_not_checked(reply: Any) -> None:
+    (item,) = from_restrictions(reply)
+    assert (item.field, item.severity) == ("listing", Severity.WARNING)
+    assert item.raw_code == "restriction:not_checked" and "could not check" in item.message
+
+
+# ---- what a failed check says on the verdict ----
+
+
+def _verdict(sent: Any, checked: PrecheckResult) -> Any:
+    from app.adapters.base import RemotePreview
+    from app.workers.remote_preview import with_precheck
+
+    return with_precheck(RemotePreview(status="clean"), checked, sent)
+
+
+def test_a_failed_search_says_not_checked_and_never_blocks() -> None:
+    sent = amazon_item()
+    got = _verdict(sent, PrecheckResult(failed=(sent.seller_sku,), checked=1))
+    (item,) = got.errors
+    assert (item.field, item.severity) == ("facts.identifier", Severity.WARNING)
+    assert item.raw_code == "catalog:not_checked" and "could not check" in item.message
+    assert got.status == "clean" and got.scope == ()
+
+
+def test_a_failed_restriction_read_keeps_what_the_search_found() -> None:
+    sent = amazon_item()
+    found, matched, _ = from_catalog(sent, sent.units(), [_entry(EAN, BRAND)])
+    got = _verdict(
+        sent,
+        PrecheckResult(tuple(found), tuple(matched), failed=(sent.seller_sku,), checked=1),
+    )
+    assert [i.raw_code for i in got.errors] == ["catalog:same_brand", "restriction:not_checked"]
+    assert got.status == "clean"
+
+
+def test_an_unread_restriction_reply_closes_nothing_at_the_listing() -> None:
+    sent = amazon_item()
+    items = tuple(from_restrictions({}))
+    checked = PrecheckResult(items, checked=1, scope=("facts.identifier", "listing"))
+    assert _verdict(sent, checked).scope == ("facts.identifier",)
+
+
+def test_a_unit_that_is_never_searched_says_nothing() -> None:
+    sent = amazon_item(unit_facts={})
+    got = _verdict(sent, PrecheckResult(failed=(sent.seller_sku,)))
+    assert got.errors == ()
 
 
 def test_bad_link_is_dropped_and_secrets_scrubbed() -> None:
@@ -372,6 +455,25 @@ async def test_a_5xx_on_one_chunk_fails_its_skus_only() -> None:
     result = await amazon_adapter(app).precheck_catalog(sent, restrictions=False)
     assert set(result.failed) == {u.seller_sku for u in kids[:20]}
     assert [i.raw_code for i in result.items] == ["catalog:other_brand"]
+
+
+@pytest.mark.parametrize(
+    ("status", "reply"), [(400, {"errors": [{"code": "InvalidInput"}]}), (200, {}), (200, None)]
+)
+async def test_a_refused_search_fails_its_skus(
+    monkeypatch: pytest.MonkeyPatch, status: int, reply: Any
+) -> None:
+    """The client hands a 4xx back; no list of products in it is no answer, never "no match"."""
+    from app.adapters.amazon.client import SpApiClient, SpApiResponse
+
+    async def answer(*_: Any, **__: Any) -> SpApiResponse:
+        return SpApiResponse(status=status, json=reply, headers={}, raw=b"")
+
+    monkeypatch.setattr(SpApiClient, "_call", answer)
+    sent = amazon_item()
+    result = await amazon_adapter(build_fake()).precheck_catalog(sent, restrictions=True)
+    assert result.failed == (sent.seller_sku,)
+    assert result.items == () and result.scope == ()
 
 
 async def test_a_restriction_5xx_fails_the_matched_sku() -> None:

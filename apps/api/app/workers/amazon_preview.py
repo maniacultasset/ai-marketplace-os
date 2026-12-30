@@ -171,12 +171,13 @@ class _PreviewOnly:
     pre-check, nothing else (no create, update or publish attribute exists). It keeps the last
     verdict and pre-check so the run can print them."""
 
-    __slots__ = ("__adapter", "precheck", "verdict")
+    __slots__ = ("__adapter", "precheck", "sent", "verdict")
 
     def __init__(self, adapter: object) -> None:
         self.__adapter = adapter
         self.verdict: RemotePreview | None = None
         self.precheck: PrecheckResult | None = None
+        self.sent: AdapterListing | None = None
 
     def __repr__(self) -> str:
         return "_PreviewOnly()"
@@ -190,6 +191,7 @@ class _PreviewOnly:
 
     async def precheck_catalog(self, item: AdapterListing, *, restrictions: bool) -> PrecheckResult:
         check = getattr(self.__adapter, "precheck_catalog", None)
+        self.sent = item
         self.precheck = (
             PrecheckResult()
             if not callable(check)
@@ -515,8 +517,8 @@ async def _preview(
     if wrapper is None or wrapper.verdict is None:
         raise RuntimeError("the preview body returned without a verdict")
     verdict = wrapper.verdict
-    if wrapper.precheck is not None:
-        verdict = with_precheck(verdict, wrapper.precheck)
+    if wrapper.precheck is not None and wrapper.sent is not None:
+        verdict = with_precheck(verdict, wrapper.precheck, wrapper.sent)
     report.verdict = verdict
 
 

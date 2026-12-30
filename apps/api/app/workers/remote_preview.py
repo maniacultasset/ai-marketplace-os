@@ -11,7 +11,8 @@
    (CP-D6), `PreviewView.precheck` then searches the catalog by barcode and reads the matched
    ASINs' brand restrictions; its items join the verdict's (an ERROR blocks approval through the
    same gate) and `result_json.precheck` records `{checked, matched: [asin...], failed}`. A failed
-   pre-check never blocks: the verdict stays the preview's. A failed call raises `RetryableJobError`
+   pre-check never blocks: the verdict stays the preview's, with a warning that says what was not
+   checked. A failed call raises `RetryableJobError`
    (the job's retry; a dead letter marks the check `failed`), an account that refuses to open
    fails the job with AUTH_EXPIRED.
 3. The writes run in the wrapper's fenced terminal transaction (`apply_preview`).
@@ -27,7 +28,8 @@ from mkos_schemas.enums import Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS
 
 from app.adapters.amazon import constants as amazon
-from app.adapters.base import PrecheckResult, RemotePreview
+from app.adapters.amazon.precheck import RESTRICTION_NOT_CHECKED, not_checked
+from app.adapters.base import AdapterListing, PrecheckResult, RemotePreview
 from app.core.category_support import needs_definition
 from app.core.config import get_settings
 from app.core.flags import PAUSED_REASON, publish_enabled
@@ -116,7 +118,7 @@ async def run_remote_preview(ctx: JobContext) -> Outcome:
         verdict = await view.preview_remote(item)
         if precheck_on(marketplace) and verdict.status != "failed":
             checked = await view.precheck(item, restrictions=True)
-            verdict = with_precheck(verdict, checked)
+            verdict = with_precheck(verdict, checked, item)
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     finally:
@@ -156,12 +158,20 @@ def precheck_on(marketplace: str | None) -> bool:
     )
 
 
-def with_precheck(verdict: RemotePreview, checked: PrecheckResult) -> RemotePreview:
+def with_precheck(
+    verdict: RemotePreview, checked: PrecheckResult, sent: AdapterListing
+) -> RemotePreview:
     """The verdict with the pre-check's items and checked paths joined: an ERROR among them
-    turns a `clean` dry run into `issues`; nothing else changes."""
-    if not checked.items and not checked.scope:
+    turns a `clean` dry run into `issues`; nothing else changes. What could not be checked says so
+    in a WARNING, and restrictions that were not read close no older row at `listing`."""
+    unread = not_checked(sent, checked)
+    if not checked.items and not checked.scope and not unread:
         return verdict
-    errors = (*verdict.errors, *checked.items)[:MAX_ERROR_ITEMS]
+    if any(i.raw_code == RESTRICTION_NOT_CHECKED for i in checked.items):
+        checked = dataclasses.replace(
+            checked, scope=tuple(p for p in checked.scope if p != "listing")
+        )
+    errors = (*verdict.errors, *checked.items, *unread)[:MAX_ERROR_ITEMS]
     status = verdict.status
     if status == "clean" and any(e.severity is Severity.ERROR for e in checked.items):
         status = "issues"

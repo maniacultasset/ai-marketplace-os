@@ -14,10 +14,17 @@ no I/O (`.importlinter` `pure-mapping-no-io`) and never adopts an ASIN or change
   item at the unit's `facts.identifier` (`variants[<sku>].facts.identifier` for a child, so the
   planner's fact key is `identifier`): `other` -> ERROR `catalog:other_brand`; `similar` -> WARNING
   `catalog:similar_brand`; `same` -> WARNING `catalog:same_brand` and the ASIN joins `matched`; no
-  brand on Amazon's side -> WARNING `catalog:no_brand`. No hit -> nothing.
+  brand on Amazon's side -> WARNING `catalog:no_brand`. No hit -> nothing. A reply with no list of
+  products is no answer: `ValueError`, so the units count as failed, never as free of a match.
 - `from_restrictions`: `APPROVAL_REQUIRED` or `NOT_ELIGIBLE` -> one ERROR `ACCOUNT_PERMISSION_DENIED`
   at `listing`, `restriction:<reasonCode>`, Amazon's reason text (control characters stripped)
-  plus the Seller Central link on its own line, only when `allowed_link` passes it.
+  plus the Seller Central link on its own line, only when `allowed_link` passes it. A reason we do
+  not know, or a restriction with none, -> the same shape as a WARNING (`restriction:<reasonCode>`,
+  `restriction:unknown` when the code is not a plain one). A reply with no list of restrictions ->
+  one WARNING `restriction:not_checked`.
+- `not_checked(listing, checked)`: what a failed check says: a WARNING `catalog:not_checked` at the
+  identifier of each unit whose search failed, and one `restriction:not_checked` at `listing` when a
+  unit was found but its restrictions were not read.
 - `allowed_link(url)`: `https`, at most 2048 characters, host exactly `sellercentral.amazon.in` or
   `sellercentral.amazon.com`, no userinfo, no port; else None. `link_in(text)` finds such a link
   on its own line of a stored message.
@@ -42,7 +49,14 @@ from app.adapters.amazon.repairs import fold
 from app.adapters.base import AdapterItem, AdapterListing, PrecheckResult
 from app.adapters.error_map import scrub
 
-__all__ = ["PrecheckResult", "allowed_link", "brand_relation", "from_catalog", "from_restrictions"]
+__all__ = [
+    "PrecheckResult",
+    "allowed_link",
+    "brand_relation",
+    "from_catalog",
+    "from_restrictions",
+    "not_checked",
+]
 
 BrandRelation = Literal["same", "similar", "other"]
 
@@ -73,6 +87,16 @@ NO_BRAND_MESSAGE: Final = "Amazon lists this barcode with no brand: check it is 
 RESTRICTED_MESSAGE: Final = (
     "Amazon needs your approval to list this brand or product. Request it in Seller Central."
 )
+MAYBE_RESTRICTED_MESSAGE: Final = (
+    "Amazon may limit who can list this brand or product. Check it in Seller Central."
+)
+RESTRICTION_NOT_CHECKED_MESSAGE: Final = (
+    "Kuinn could not check on Amazon whether you may list this brand or product."
+)
+CATALOG_NOT_CHECKED_MESSAGE: Final = (
+    "Kuinn could not check on Amazon whether this barcode is already in use."
+)
+RESTRICTION_NOT_CHECKED: Final = "restriction:not_checked"
 
 
 def _tokens(value: str) -> tuple[str, ...]:
@@ -164,9 +188,11 @@ def from_catalog(
     searched in one call. A barcode filed under several ASINs reports its worst relation
     (other > no brand > similar > same), whatever order Amazon lists them in; every other-brand
     ASIN is kept and a same-brand match counts only when every ASIN is the same brand. An
-    unreadable entry is skipped (never raised)."""
+    unreadable entry is skipped (never raised); a reply that is not a list raises."""
+    if not isinstance(reply_items, list):
+        raise ValueError("no list of products in the catalog reply")
     ours = _brand_of(listing)
-    entries = reply_items if isinstance(reply_items, list) else []
+    entries = reply_items
     by_barcode: dict[str, list[Mapping[str, Any]]] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("asin"), str):
@@ -250,32 +276,72 @@ def link_in(text: str | None) -> str | None:
 
 
 def from_restrictions(reply: Any, secrets: Iterable[str] = ()) -> list[ErrorItem]:
-    """One ERROR per restricting reason of one ASIN's reply (normally one)."""
-    items: list[ErrorItem] = []
+    """One item per reason of one ASIN's reply (normally one): an ERROR for a known restriction, a
+    WARNING for one we do not know or could not read."""
     rows = reply.get("restrictions") if isinstance(reply, dict) else None
-    for row in rows if isinstance(rows, list) else []:
+    if not isinstance(rows, list):
+        return [_restriction_not_checked()]
+    secrets = tuple(secrets)
+    items: list[ErrorItem] = []
+    for row in rows:
         reasons = row.get("reasons") if isinstance(row, dict) else None
-        for reason in reasons if isinstance(reasons, list) else []:
-            if not isinstance(reason, dict):
-                continue
-            code = reason.get("reasonCode")
-            if not isinstance(code, str) or code not in RESTRICTED:
-                continue
-            text = _clean(scrub(str(reason.get("message") or ""), secrets), REASON_MAX)
-            link = None
-            links = reason.get("links")
-            for entry in links if isinstance(links, list) else []:
-                link = allowed_link(entry.get("resource")) if isinstance(entry, dict) else None
-                if link is not None:
-                    break
-            if link is not None and len(link) > LINK_KEPT_MAX:
-                link = None
-            message = RESTRICTED_MESSAGE
-            if text:
-                message += " Marketplace message: " + text
-            message = message[: MESSAGE_MAX - (len(link) + 1 if link else 0)].rstrip()
-            if link is not None:
-                message += "\n" + link
-            item = error("listing", ErrorCode.ACCOUNT_PERMISSION_DENIED, message)
-            items.append(item.model_copy(update={"raw_code": f"restriction:{code}"}))
+        for reason in reasons if isinstance(reasons, list) and reasons else [{}]:
+            items.append(_restriction(reason if isinstance(reason, dict) else {}, secrets))
+    return items
+
+
+def _restriction(reason: Mapping[str, Any], secrets: Iterable[str]) -> ErrorItem:
+    code = reason.get("reasonCode")
+    if not isinstance(code, str) or not REASON_CODE_RE.fullmatch(code):
+        code = "unknown"
+    known = code in RESTRICTED
+    text = _clean(scrub(str(reason.get("message") or ""), secrets), REASON_MAX)
+    link = None
+    links = reason.get("links")
+    for entry in links if isinstance(links, list) else []:
+        link = allowed_link(entry.get("resource")) if isinstance(entry, dict) else None
+        if link is not None:
+            break
+    if link is not None and len(link) > LINK_KEPT_MAX:
+        link = None
+    message = RESTRICTED_MESSAGE if known else MAYBE_RESTRICTED_MESSAGE
+    if text:
+        message += " Marketplace message: " + text
+    message = message[: MESSAGE_MAX - (len(link) + 1 if link else 0)].rstrip()
+    if link is not None:
+        message += "\n" + link
+    item = error("listing", ErrorCode.ACCOUNT_PERMISSION_DENIED, message)
+    severity = Severity.ERROR if known else Severity.WARNING
+    return item.model_copy(update={"severity": severity, "raw_code": f"restriction:{code}"})
+
+
+def _restriction_not_checked() -> ErrorItem:
+    item = error("listing", ErrorCode.MARKETPLACE_UNAVAILABLE, RESTRICTION_NOT_CHECKED_MESSAGE)
+    return item.model_copy(
+        update={"severity": Severity.WARNING, "raw_code": RESTRICTION_NOT_CHECKED}
+    )
+
+
+def not_checked(listing: AdapterListing, checked: PrecheckResult) -> list[ErrorItem]:
+    """The warnings of the units whose check failed (module docstring). A unit with no barcode is
+    never searched, so it says nothing."""
+    failed = set(checked.failed)
+    found = {i.field for i in checked.items}
+    items: list[ErrorItem] = []
+    unread = False
+    for unit in listing.units():
+        if unit.seller_sku not in failed or barcode_of(listing, unit) is None:
+            continue
+        path = fact_path(unit, "identifier")
+        if path in found:  # the search answered, so it was the restriction read that failed
+            unread = True
+            continue
+        item = error(path, ErrorCode.MARKETPLACE_UNAVAILABLE, CATALOG_NOT_CHECKED_MESSAGE)
+        items.append(
+            item.model_copy(
+                update={"severity": Severity.WARNING, "raw_code": "catalog:not_checked"}
+            )
+        )
+    if unread and all(i.raw_code != RESTRICTION_NOT_CHECKED for i in checked.items):
+        items.append(_restriction_not_checked())
     return items
