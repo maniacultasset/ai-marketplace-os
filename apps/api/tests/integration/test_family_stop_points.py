@@ -665,7 +665,8 @@ async def test_a_new_send_waits_for_an_item_with_no_answer(
     asked = list(line.asked)
     again = await _start(api, amz, one.made)
     assert await _run(again) == "ended"
-    _waits(amz, again, one, late, answered=4)
+    text = f"Amazon did not answer for the SKU {late}. {WAIT}"
+    assert _said(amz, again) == ("failed", "SUBMISSION_NOT_APPLIED", text)
     assert line.asked == asked and len(_outcomes(amz, one.made)) == 1
 
 

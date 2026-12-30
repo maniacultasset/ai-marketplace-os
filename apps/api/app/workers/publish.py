@@ -121,7 +121,7 @@ from app.adapters.base import (
     submitted_fields,
     whole_item,
 )
-from app.adapters.family import CLOSED_MESSAGE, Plan, failed_item, not_applied, taken
+from app.adapters.family import CLOSED_ONLY, Plan, failed_item, not_applied, taken
 from app.adapters.registry import family_has_parent, repairer, sent_record, unsent_identifiers
 from app.adapters.storage import (
     StorageNotFound,
@@ -990,8 +990,6 @@ async def _require_skus(
             raise waits(
                 _name(prep),
                 one.seller_sku,
-                answered=len(units) - len(asked & units.keys()),
-                items=len(units),
                 parent=units[one.seller_sku].item_role == "parent",
             )
     return tuple(sku for sku, there in shown.items() if not there)
@@ -1746,6 +1744,10 @@ async def _resolve_foreign(
 
 Kept = tuple[FamilyFile, dict[str, ItemAnswer]]
 UNREADABLE: Final = FamilyFile(whole=frozenset(), paths=None, not_there=frozenset())
+OLDER_OPEN_MESSAGE: Final = (
+    "This send ended with no answer for the SKU {skus}, because a newer version was sent."
+)
+"""An item of an older send that was never written, or a change whose answer was lost."""
 
 
 def _whole_items(
@@ -1960,15 +1962,13 @@ async def _close_older_family(
         prep, image_refs=urls, idempotency_key=row.idempotency_key, attempt=row.attempt
     )
     paths = file.paths or _fields_for(item)
-    problem = not_applied(
-        CLOSED_MESSAGE.format(name=_name(prep), skus=item.seller_sku),
-        ErrorSource(adapter_source(prep.listing.marketplace)),
-    )
+    source = ErrorSource(adapter_source(prep.listing.marketplace))
     results = []
     units = [u for u in item.units() if u.seller_sku in paths]
     for unit in units:
         sku = unit.seller_sku
         kept = answers.get(sku)
+        there: bool | None = None
         if kept is not None and kept.rows:
             results.append(answered_item(unit, kept))
             continue
@@ -1984,10 +1984,12 @@ async def _close_older_family(
                 raise waits(
                     _name(prep),
                     sku,
-                    answered=sum(bool(one.rows) for one in answers.values()),
-                    items=len(units),
+                    answered=(sum(bool(one.rows) for one in answers.values()), len(units)),
                     parent=unit.item_role == "parent",
                 )
+        # no step: the newer version that closes this send carries the item
+        words = CLOSED_ONLY if there is False else OLDER_OPEN_MESSAGE
+        problem = not_applied(words.format(name=_name(prep), skus=sku), source)
         results.append(failed_item(unit, paths[sku], problem))
     some = any(taken(one) for one in results)
     whole = some and all(f.status != "failed" for one in results for f in one.fields)

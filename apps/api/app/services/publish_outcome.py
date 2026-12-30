@@ -60,7 +60,7 @@ from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.auto_fix.text import has_own_step, marketplace_step
-from app.services.issues import adapter_source, issue_items, sync_issues
+from app.services.issues import adapter_source, issue_items, resolution_for, sync_issues
 from app.services.listing_health.fixes import on_published as on_fix_published
 from app.services.publish_ledger import Decision, FieldRow, item_class
 from app.workers.payloads import PublishJobPayload, dump
@@ -252,13 +252,30 @@ async def _barcodes_taken(uow: TenantUnitOfWork, ctx: AttemptCtx, listing: Any) 
     return set(newest.values()) == {"succeeded"}
 
 
-def _scope(ctx: AttemptCtx, decision: Decision, *, barcodes_taken: bool = False) -> list[str]:
+async def _close_barcodes(
+    uow: TenantUnitOfWork, listing: Any, decision: Decision, item_ids: Mapping[str, uuid.UUID]
+) -> None:
+    """The refusals of a barcode that ended with the send that made the family's last missing item.
+    One a read found on an item this send only changed stays: a change carries no barcode."""
+    made = {
+        item_ids.get(row.seller_sku)
+        for row in decision.field_rows
+        if row.field == BARCODE_PATH and row.status == "succeeded"
+    }
+    source = adapter_source(listing.marketplace)
+    for row in await uow.listing_issues.open_errors(listing.id, [source], channel="live"):
+        about = row.listing_item_id
+        if row.field_path == BARCODE_PATH and (about is None or about in made):
+            await uow.listing_issues.close_open(row.id, resolution_for("publish"))
+
+
+def _scope(ctx: AttemptCtx, decision: Decision) -> list[str]:
     """The fields this attempt answered for: the sent paths, the listing-level answer, and any
     field the report names (a whole-call failure is reported on `listing`). An update never
     carries a barcode, so only an accepted create ends an earlier refusal of it, or a send after
-    which every item it was about was made (`_barcodes_taken`)."""
+    which every item it was about was made (`_barcodes_taken`, `_close_barcodes`)."""
     named = {e.field for e in (decision.report.errors if decision.report else [])}
-    if (ctx.create or barcodes_taken) and decision.outcome == "accepted":
+    if ctx.create and decision.outcome == "accepted":
         named.add(BARCODE_PATH)
     return sorted({*ctx.sent_paths, "listing", *named})
 
@@ -296,7 +313,8 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
     # SI4 A15 (C:118): the marketplace's own adapter source, never `amazon_adapter` for all
     source = adapter_source(listing.marketplace)
     issues = _issue_report(decision)
-    scope = _scope(ctx, decision, barcodes_taken=await _barcodes_taken(uow, ctx, listing))
+    scope = _scope(ctx, decision)
+    barcodes_taken = decision.outcome == "accepted" and await _barcodes_taken(uow, ctx, listing)
     # refused again after a person closed the task: a new row, so a new task (never a dead end)
     await uow.listing_issues.close_answered(
         ctx.listing_id, list(issue_items(issues, source, scope_fields=scope)), tuple(_TASKS)
@@ -313,6 +331,8 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
         job_id=ctx.job_id,
         critical_keys=await uow.product_facts.critical_keys(),
     )
+    if barcodes_taken and not ctx.create:
+        await _close_barcodes(uow, listing, decision, item_ids)
     if ctx.unsent is not None and decision.outcome in ("accepted", "partially_accepted"):
         # apart from the marketplace's own answer: only an earlier one of these closes
         await sync_issues(
