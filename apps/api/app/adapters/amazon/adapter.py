@@ -756,7 +756,8 @@ class AmazonAdapter(MarketplaceAdapter):
         - A whole item is checked as a create checks it, a changed one as an update does. Before
           anything went out one error stops the whole send; later, and beside changed items, it
           stops only its own item.
-        - A parent refused as a whole item: no whole size goes.
+        - A parent refused as a whole item: no whole size goes. The same for a changed parent that
+          is not found; each of those sizes fails with the parent's name.
         - "Not found" on a change is about that item only; the others go on. All of them not
           found is `ListingNotFound`, as for one item.
         - A rate limit or a refused account ends the send: this item and the later ones fail on
@@ -776,6 +777,8 @@ class AmazonAdapter(MarketplaceAdapter):
         ref: str | None = None
         stopped: tuple[str, AdapterError] | None = None
         no_parent = False
+        lost_parent: str | None = None  # changed, and Amazon does not find it
+        orphans: set[str] = set()
 
         def left(sku: str, text: str, paths: Sequence[str]) -> ItemResult:
             said[text].append(sku)
@@ -817,6 +820,11 @@ class AmazonAdapter(MarketplaceAdapter):
                 results[sku] = steps.answered[sku]
             elif no_parent and whole:
                 results[sku] = self._skipped_item(one.mapped.unit, one.mapped.paths)
+            elif lost_parent is not None and whole:
+                orphans.add(sku)
+                text = NOT_FOUND_MESSAGE.format(name=NAME, skus=lost_parent)
+                problem = not_applied(text, ErrorSource.AMAZON_ADAPTER)
+                results[sku] = failed_item(one.mapped.unit, ["listing"], problem)
             elif stopped is not None:
                 text = CLOSED_MESSAGE if sku in steps.later else NOT_SENT_MESSAGE
                 results[sku] = left(sku, text, one.paths)
@@ -828,6 +836,10 @@ class AmazonAdapter(MarketplaceAdapter):
                 results[sku] = await send(sku, one)
             if one.mapped.unit.item_role == "parent" and whole and not taken(results[sku]):
                 no_parent = True
+            elif one.mapped.unit.item_role == "parent" and _not_found(results[sku]):
+                lost_parent = sku
+                if sku not in said[NOT_FOUND_MESSAGE]:  # an earlier run was told
+                    said[NOT_FOUND_MESSAGE].append(sku)
         if stopped is not None and not any(taken(r) for r in results.values()):
             raise type(stopped[1])(stopped[1].report, completed=())
         if len(said[NOT_FOUND_MESSAGE]) == len(results):  # nothing of the listing is there
@@ -839,6 +851,7 @@ class AmazonAdapter(MarketplaceAdapter):
         apart = {sku for skus in said.values() for sku in skus} | (
             {stopped[0]} if stopped else set()
         )
+        apart |= orphans
         refused = _aggregate(r for sku, r in results.items() if sku not in apart)
         told += [f.error for f in refused if f.status == "failed" and f.error is not None]
         return self._result(
@@ -1561,6 +1574,16 @@ def _require_carried(
     for sku, paths in per_sku.items():
         if any(p not in by_sku[sku].paths and not whole_item(sku, [p]) for p in paths):
             raise ValueError("a field path this item does not carry")
+
+
+def _not_found(result: ItemResult) -> bool:
+    """The answer of a change of an item Amazon does not have (`NOT_FOUND_MESSAGE`)."""
+    return any(
+        f.field == "listing"
+        and f.error is not None
+        and f.error.error_code is ErrorCode.SUBMISSION_NOT_APPLIED
+        for f in result.fields
+    )
 
 
 def _refused_here(one: MappedItem, problems: Sequence[ErrorItem]) -> ItemResult:

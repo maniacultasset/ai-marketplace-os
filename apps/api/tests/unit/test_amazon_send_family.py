@@ -244,6 +244,65 @@ async def test_a_family_that_is_not_there_at_all_is_not_found() -> None:
     assert len(world.writes()) == 5
 
 
+# ---- new items beside changes ----
+
+
+async def _with_missing(*missing: int) -> tuple[World, list[str]]:
+    """A family of which the fake holds everything but some sizes, by place."""
+    world = World()
+    await world.adapter.create_listing(world.item)
+    skus = [world.skus[n] for n in missing]
+    await _gone(world, *skus)
+    world.fake.calls.clear()
+    return world, skus
+
+
+async def test_a_missing_size_goes_whole_beside_the_changes_of_the_others() -> None:
+    world, (late,) = await _with_missing(2)
+    result = await world.adapter.send_family(
+        world.item, {**world.change("content.title"), late: None}, Steps()
+    )
+    assert world.writes() == [("PUT" if sku == late else "PATCH", sku) for sku in world.skus]
+    assert result.status == "published"
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["in this run", "in an earlier run"])
+async def test_no_size_is_added_to_a_parent_that_is_not_found(earlier: bool) -> None:
+    world, (late, last) = await _with_missing(2, 4)
+    parent = world.skus[0]
+    await _gone(world, parent)
+    plan = {**world.change("content.title"), late: None, last: None}
+    steps = Steps()
+    result = await world.adapter.send_family(world.item, plan, steps)
+    if earlier:
+        world.fake.calls.clear()
+        steps = Steps({parent: result.items[0]})
+        result = await world.adapter.send_family(world.item, plan, steps)
+    changed = [sku for sku in world.skus if sku not in (late, last)]
+    assert world.writes() == [("PATCH", sku) for sku in changed[int(earlier) :]]
+    states = _states(result)
+    assert {sku for sku in world.skus if states[sku] == {"failed"}} == {parent, late, last}
+    for item in result.items:
+        if item.seller_sku in (late, last):
+            assert [f.field for f in item.fields] == ["listing"]
+    assert result.status == "partially_published"
+    assert _words(result) == [
+        f"Amazon does not find {parent}, so their change was not made. Check them in your Amazon "
+        "seller account."
+    ]
+
+
+async def test_a_parent_that_is_not_found_with_only_new_sizes_says_which_one() -> None:
+    world, _all = await _with_missing(0, 1, 2, 3, 4)
+    parent, *sizes = world.skus
+    plan = {parent: ["content.title"], **dict.fromkeys(sizes)}
+    result = await world.adapter.send_family(world.item, plan, Steps())
+    assert world.writes() == [("PATCH", parent)]
+    assert result.status == "failed"
+    (text,) = _words(result)
+    assert text.startswith(f"Amazon does not find {parent}, so")
+
+
 # ---- a rate limit, a refused account, no answer ----
 
 

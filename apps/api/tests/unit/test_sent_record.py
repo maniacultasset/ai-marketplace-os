@@ -85,6 +85,28 @@ async def test_a_patch_records_only_what_it_sent() -> None:
     assert recorded["SENT-1"]["images"] == []
 
 
+async def test_a_new_item_beside_changes_is_recorded_whole() -> None:
+    from tests.unit.test_amazon_send_family import Steps
+
+    item = amazon_family()
+    late = item.units()[2].seller_sku
+    paths = {u.seller_sku: ("content.title",) for u in item.units()}
+    adapter = amazon_adapter(app := build_fake())
+    await adapter.create_listing(item)
+    for key in [k for k in app.state.fake.spapi_items if k[1] == late]:
+        del app.state.fake.spapi_items[key]
+    recorder = _Recorder(adapter)
+    await adapter.send_family(item, {**paths, late: None}, Steps())
+    sent = publish._sent_record("amazon", item, "patch", paths, whole={late})
+    assert sent is not None
+    recorded = sent["items"]
+    assert [sku for sku, one in recorded.items() if one.pop("whole", False)] == [late]
+    for one in recorded.values():
+        del one["paths"]
+    assert recorded == _received(recorder.sent)
+    assert "externally_assigned_product_identifier" in recorded[late]["attributes"]
+
+
 async def test_a_repaired_value_is_recorded_as_sent() -> None:
     from app.adapters.amazon.repairs import digest, source_value
 

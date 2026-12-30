@@ -103,7 +103,7 @@ async def test_an_item_taken_with_an_error_on_no_field_goes_again_whole(
 
 
 @pytest.mark.parametrize("made_it", [True, False], ids=["the size is there", "never made"])
-async def test_one_size_refused_on_no_field_goes_again_alone_or_not_at_all(
+async def test_one_size_refused_on_no_field_goes_again_alone(
     api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, made_it: bool
 ) -> None:
     monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
@@ -117,20 +117,41 @@ async def test_one_size_refused_on_no_field_goes_again_alone_or_not_at_all(
     amz.state.spapi_invalid.discard(refused)
     assert amz.pub.listing(made.listing_id)["status"] == "blocked"
     await _close_tasks(api, amz, made)
+    puts = len(_bodies(amz, "PUT"))
     writes, job = await _again(api, amz, made, "send")
     row = amz.pub.listing(made.listing_id)
-    if made_it:
-        assert (writes, job["status"], row["status"]) == (1, "succeeded", "published")
-        assert [name for name, _ in _bodies(amz, "PATCH")] == [refused]
-        return
-    # an update cannot make a size: nothing is sent, no attempt counts, and the reason is said
-    assert (writes, job["status"], row["status"]) == (0, "failed", "failed")
-    assert refused in json.dumps(job["error_report_json"])
-    assert "an update cannot add it" in json.dumps(job["error_report_json"])
-    assert len(amz.pub.submissions(made.listing_id)) == 1
-    url = f"/api/v1/listings/{made.listing_id}/resolution"
-    step = (await api.get(url, headers=amz.world.headers("owner@acme.test"))).json()["next_step"]
-    assert "cannot send the rest again yet" in step["text"]
+    assert (writes, job["status"], row["status"]) == (1, "succeeded", "published")
+    changed = [name for name, _ in _bodies(amz, "PATCH")]
+    added = [name for name, _ in _bodies(amz, "PUT")[puts:]]
+    # one the marketplace has gets a change; one it never made goes as a new item
+    assert (changed, added) == (([refused], []) if made_it else ([], [refused]))
+
+
+async def test_a_size_that_was_added_is_not_sent_again_for_its_old_refusal(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sizes are refused on no field, then one of them again: only that one goes once more."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    sku, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=sku)
+    first, second = sorted(kids)[1:3]
+    for one in (first, second):
+        _loose(amz, one)
+        amz.state.spapi_invalid.add(one)
+    await publish_and_run(api, amz.pub, made)
+    for still in (second, None):
+        amz.state.spapi_invalid.clear()
+        amz.state.spapi_issues.clear()
+        if still is not None:
+            _loose(amz, still)
+            amz.state.spapi_invalid.add(still)
+        await _close_tasks(api, amz, made)
+        before = amz.writes()
+        await _again(api, amz, made, "send")
+        writes = [c for c in amz.state.calls if c["method"] in ("PUT", "PATCH")][before:]
+        sent = [(c["method"], c["path"].rsplit("/", 1)[1]) for c in writes]
+        assert sent == [("PUT", one) for one in ((first, second) if still else (second,))]
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
 async def test_an_item_never_taken_goes_again_as_a_new_item(

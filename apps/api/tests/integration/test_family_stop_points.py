@@ -438,11 +438,11 @@ async def test_a_parent_shown_between_two_sends_stays_ours(
     assert _outcomes(amz, one.made)[-1] == (2, "create", "accepted", None)
 
 
-async def test_a_size_that_was_never_made_is_not_added_by_a_change(
+async def test_a_size_that_was_never_made_goes_whole_in_the_next_send(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line
 ) -> None:
-    """What a send after the close can do as long as a missing size goes only as a change: nothing
-    is made, nothing else is touched, and the seller reads why."""
+    """The step the seller reads ("Press Publish to send it again") does it: that size as a new
+    item, and nothing else is touched."""
     one = await _new(amz)
     late = one.sizes[1]
     line.fault = _down(late)
@@ -451,12 +451,112 @@ async def test_a_size_that_was_never_made_is_not_added_by_a_change(
     assert await _run(job_id) == "ended"
     await _closes_without(api, amz, line, one, late, asked=1)
     assert await _run(await _start(api, amz, one.made)) == "ended"
-    assert line.count() == one.once() and line.count("PATCH") == {late: 1}
-    assert _outcomes(amz, one.made)[-1] == (2, "patch", "error", "SUBMISSION_NOT_APPLIED")
-    last = await _start(api, amz, one.made)
-    assert await _run(last) == "ended"
-    assert "an update cannot add it" in _said(amz, last)[2]
-    assert line.count("PATCH") == {late: 1} and len(_outcomes(amz, one.made)) == 2
+    assert line.count() == {**one.once(), late: 2} and line.count("PATCH") == {}
+    first, second = line.bodies[late]
+    assert first == second
+    assert _outcomes(amz, one.made)[-1] == (2, "patch", "accepted", None)
+    _published(amz, one)
+
+
+# ---- a send with new items and changes ----
+
+
+async def _one_size_missing(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> tuple[Family, str, str]:
+    """A family the marketplace took but for one size, and the job of its next version."""
+    one = await _new(amz)
+    late = one.sizes[1]
+    amz.state.spapi_invalid.add(late)
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    assert _outcomes(amz, one.made)[-1][2] == "partially_accepted"
+    amz.state.spapi_invalid.clear()
+    one.made = await _new_version(amz.pub, one.made)
+    line.asked.clear()
+    line.bodies.clear()
+    return one, late, await _start(api, amz, one.made)
+
+
+async def test_a_missing_size_goes_whole_and_the_others_as_a_change(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    one, late, job_id = await _one_size_missing(api, amz, line)
+    assert await _run(job_id) == "ended"
+    assert line.count() == {late: 1} and line.count("PATCH") == one.once(late)
+    assert _outcomes(amz, one.made)[-1] == (1, "patch", "accepted", None)
+    assert "listing" in amz.pub.submissions(one.made.listing_id)[-1]["field_paths"]
+    _published(amz, one)
+    # it is there now: the next version is a change of every item
+    one.made = await _new_version(amz.pub, one.made)
+    line.asked.clear()
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    assert line.count() == {} and line.count("PATCH") == one.once()
+    assert _outcomes(amz, one.made)[-1][1:3] == ("update", "accepted")
+
+
+async def test_the_sizes_that_never_went_are_added_by_the_next_send(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    one = await _new(amz)
+    stop = one.sizes[1]
+    line.fault = lambda r: (
+        httpx.Response(429, json=SLOW) if r.method == "PUT" and _last(r) == stop else None
+    )
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    report = json.dumps(amz.pub.submissions(one.made.listing_id)[-1]["error_report_json"])
+    left = ", ".join(one.sizes[2:])
+    assert (
+        f"Not sent yet, because Amazon stopped answering before them: {left}. Send again to add "
+        "them." in report
+    )
+    line.fault = lambda _r: None
+    line.asked.clear()
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    assert line.count() == dict.fromkeys(one.sizes[1:], 1) and line.count("PATCH") == {}
+    _published(amz, one)
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["taken", "not taken"])
+async def test_a_missing_size_with_no_answer_is_looked_for_like_a_first_one(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, taken: bool
+) -> None:
+    one, late, job_id = await _one_size_missing(api, amz, line)
+    if taken:
+        line.drop.add(late)
+    else:
+        line.fault = _down(late)
+    assert await _run(job_id) == "retry"
+    assert await _run(job_id) == "ended"
+    assert line.count() == {late: 1} and line.count("PATCH") == one.once(late)
+    if taken:
+        assert _outcomes(amz, one.made)[-1] == (1, "patch", "accepted", None)
+        _published(amz, one)
+        return
+    _waits(amz, job_id, one, late, answered=4)
+    _older(amz)
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    assert line.count() == {late: 1}
+    assert _outcomes(amz, one.made)[-1][1:3] == ("patch", "partially_accepted")
+    line.asked.clear()
+    assert await _run(await _start(api, amz, one.made)) == "ended"
+    assert line.asked == [("PUT", late)]
+    _published(amz, one)
+
+
+async def test_no_size_is_added_to_a_parent_that_is_not_there(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    one, late, job_id = await _one_size_missing(api, amz, line)
+    await amz.control(spapi_deleted=[one.parent])
+    assert await _run(job_id) == "ended"
+    assert line.count() == {} and line.count("PATCH") == one.once(late)
+    assert _outcomes(amz, one.made)[-1][1:3] == ("patch", "partially_accepted")
+    assert _refused_paths(amz, one) == {one.parent: {"listing"}, late: {"listing"}}
+    report = amz.pub.submissions(one.made.listing_id)[-1]["error_report_json"]
+    assert [e["message"] for e in report["errors"]] == [
+        f"Amazon does not find {one.parent}, so their change was not made. Check them in your "
+        "Amazon seller account."
+    ]
 
 
 # ---- a rate limit ----
@@ -806,10 +906,10 @@ async def test_a_newer_version_closes_the_older_send_from_its_items(
     newer = await _new_version(amz.pub, one.made)
     assert await _run(await _start(api, amz, newer)) == "ended"
     assert _outcomes(amz, newer)[0] == (1, "create", "partially_accepted", "API_REJECTED_PARTIAL")
-    assert line.count() == dict.fromkeys(one.skus[:2], 1)  # nothing of the older version
-    assert _outcomes(amz, newer)[1] == (1, "update", "partially_accepted", "API_REJECTED_PARTIAL")
-    assert line.count("PATCH") == one.once()
-    assert _refused_paths(amz, one) == {sku: {"listing"} for sku in one.sizes[1:]}  # not found
+    assert line.count() == one.once()
+    assert _outcomes(amz, newer)[1] == (1, "patch", "accepted", None)
+    # what the older one made gets the new text, the rest is made with it
+    assert line.count("PATCH") == dict.fromkeys(one.skus[:2], 1)
 
 
 @pytest.mark.parametrize("there", [True, False])

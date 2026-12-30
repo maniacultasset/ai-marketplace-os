@@ -646,6 +646,23 @@ class PublishFieldResultRepository(TenantScopedRepository[PublishFieldResult]):
         }
         return {skus[i]: tuple(sorted(paths)) for i, paths in failed.items() if i in skus}
 
+    async def newest_on(self, listing_id: uuid.UUID, field: str) -> dict[str, str]:
+        """{seller_sku: status} of the listing's newest verdict on `field`, over every version; an
+        item that never had one is absent."""
+        r = PublishFieldResult
+        stmt = (
+            self._verdicts()
+            .where(r.listing_id == listing_id, r.field == field)
+            .with_only_columns(r.listing_item_id, r.status)
+            .distinct(r.listing_item_id)
+            .order_by(r.listing_item_id, r.created_at.desc(), r.id.desc())
+        )
+        found = {row[0]: str(row[1]) for row in (await self.db.execute(stmt)).all()}
+        if not found:
+            return {}
+        items = await ListingItemRepository(self.db, self.tenant_id).for_listing(listing_id)
+        return {i.seller_sku: found[i.id] for i in items if i.id in found}
+
     async def for_submissions(
         self, submission_ids: Sequence[uuid.UUID]
     ) -> builtins.list[PublishFieldResult]:

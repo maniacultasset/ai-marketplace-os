@@ -118,6 +118,8 @@ class AttemptCtx:
     """The whole item goes out new, so its acceptance is an answer about the barcode too."""
     family: bool = False
     """A family sent one item at a time: some of its answers are stored already."""
+    adding: bool = False
+    """Some items of the family go out new beside the changes of the others."""
 
 
 def _aggregate(states: Sequence[str]) -> str:
@@ -240,12 +242,23 @@ async def _open_task(
         await uow.listing_issues.link_task(ctx.listing_id, ctx.job_id, task_id)
 
 
-def _scope(ctx: AttemptCtx, decision: Decision) -> list[str]:
+async def _barcodes_taken(uow: TenantUnitOfWork, ctx: AttemptCtx, listing: Any) -> bool:
+    """Every item of the family whose barcode was refused was taken as a new item since. Asked
+    while the family gets its missing items, up to the first send that is accepted: later a read
+    may have shown another refusal, which no send answers."""
+    if not ctx.adding and not (ctx.family and listing.published_version_id is None):
+        return False
+    newest = await uow.field_results.newest_on(ctx.listing_id, BARCODE_PATH)
+    return set(newest.values()) == {"succeeded"}
+
+
+def _scope(ctx: AttemptCtx, decision: Decision, *, barcodes_taken: bool = False) -> list[str]:
     """The fields this attempt answered for: the sent paths, the listing-level answer, and any
     field the report names (a whole-call failure is reported on `listing`). An update never
-    carries a barcode, so only an accepted create ends an earlier refusal of it."""
+    carries a barcode, so only an accepted create ends an earlier refusal of it, or a send after
+    which every item it was about was made (`_barcodes_taken`)."""
     named = {e.field for e in (decision.report.errors if decision.report else [])}
-    if ctx.create and decision.outcome == "accepted":
+    if (ctx.create or barcodes_taken) and decision.outcome == "accepted":
         named.add(BARCODE_PATH)
     return sorted({*ctx.sent_paths, "listing", *named})
 
@@ -282,7 +295,8 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
     await _field_rows(uow, ctx, decision, item_ids)
     # SI4 A15 (C:118): the marketplace's own adapter source, never `amazon_adapter` for all
     source = adapter_source(listing.marketplace)
-    issues, scope = _issue_report(decision), _scope(ctx, decision)
+    issues = _issue_report(decision)
+    scope = _scope(ctx, decision, barcodes_taken=await _barcodes_taken(uow, ctx, listing))
     # refused again after a person closed the task: a new row, so a new task (never a dead end)
     await uow.listing_issues.close_answered(
         ctx.listing_id, list(issue_items(issues, source, scope_fields=scope)), tuple(_TASKS)

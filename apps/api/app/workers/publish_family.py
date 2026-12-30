@@ -35,7 +35,7 @@ from app.core.logging import get_logger
 from app.repositories.submissions import ItemAnswer
 from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services.publish_ledger import item_rows
-from app.services.publish_outcome import refusal_report, result_rows
+from app.services.publish_outcome import BARCODE_PATH, refusal_report, result_rows
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.registry import JobContext
 
@@ -78,6 +78,19 @@ def shown_item(unit: AdapterItem, paths: Iterable[str]) -> ItemResult:
         marketplace_state=ItemMarketplaceState.PROCESSING,
         fields=[FieldResult(field=p, status="succeeded") for p in sorted(set(paths))],
     )
+
+
+def with_older(item: ItemResult, paths: Iterable[str]) -> ItemResult:
+    """An added item (`listing` is one of its `paths`: `workers.publish._adding`) that was taken:
+    what was refused of it before and is not named in this answer is over, its barcode too, which
+    only a whole item carries. Else a later retry would send it again for that."""
+    paths = set(paths)
+    refused = any(f.field == "listing" and f.status == "failed" for f in item.fields)
+    if "listing" not in paths or refused or not taken(item):
+        return item
+    told = {f.field for f in item.fields}
+    over = [FieldResult(field=p, status="succeeded") for p in sorted({*paths, BARCODE_PATH} - told)]
+    return item.model_copy(update={"fields": [*item.fields, *over]})
 
 
 def answered_item(unit: AdapterItem, answer: ItemAnswer) -> ItemResult:
@@ -130,6 +143,9 @@ class FamilySteps:
         self._paths = {sku: tuple(paths[sku]) for sku in self._units}
         self._items: dict[str, uuid.UUID] = {}
         self.plan = plan
+        self.adding = {
+            sku for sku in self._units if plan[sku] is None and "listing" in self._paths[sku]
+        }
         kept = {sku: one for sku, one in (kept or {}).items() if sku in self._units}
         self.started = any(one.mark_age_s is not None for one in kept.values())
         self.answered = {
@@ -180,6 +196,8 @@ class FamilySteps:
 
     async def after(self, item: ItemResult) -> None:
         """Stored also by a run that is being stopped or lost its job: the answer is true."""
+        if item.seller_sku in self.adding:
+            item = with_older(item, self._paths[item.seller_sku])
         storing = asyncio.ensure_future(self._store(item))
         try:
             await asyncio.shield(storing)
@@ -195,10 +213,9 @@ class FamilySteps:
         return self._ages[seller_sku] + clock() - self._now
 
     async def found(self, seller_sku: str) -> ItemResult:
-        item = shown_item(self._units[seller_sku], self._paths[seller_sku])
-        await self.after(item)
+        await self.after(shown_item(self._units[seller_sku], self._paths[seller_sku]))
         self.later.discard(seller_sku)
-        return item
+        return self.answered[seller_sku]
 
     def wait(self, seller_sku: str) -> JobFailed:
         return waits(
