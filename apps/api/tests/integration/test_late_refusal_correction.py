@@ -11,6 +11,9 @@ from typing import Any
 
 import httpx
 import pytest
+from app.repositories.uow import tenant_uow
+from app.services.issue_questions import close_settled_questions
+from app.services.issues import resolution_for
 
 from . import failure_support
 from .conftest import LOCAL_HOSTS
@@ -31,7 +34,7 @@ from .test_corrected_fact_resend import (
     _writer_jobs,
 )
 from .test_first_refusals import OWN_WORDS, _committed_rows, _sku
-from .test_question_closes_with_refusal import _asked
+from .test_question_closes_with_refusal import _asked, _closed
 from .test_status_sync_not_buyable import _sync
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -273,3 +276,24 @@ async def test_a_step_done_at_amazon_after_a_later_read_lets_the_version_go_out(
     ]
     assert _open_errors(amz, made) == []
     assert await _asked(api, amz) == []
+
+
+async def test_a_task_that_closes_by_itself_lets_nothing_go_out(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a person's close is a reason to send the same version again."""
+    made = await _refused_later(api, amz, monkeypatch, APPROVAL)
+    (task,) = await _asked(api, amz)
+    before = amz.writes()
+    tenant = amz.pub.scalar("SELECT tenant_id FROM listings WHERE id = %s", [made.listing_id])
+    async with tenant_uow(tenant) as uow:
+        for row in await uow.listing_issues.open_errors(
+            made.listing_id, ["amazon_adapter"], channel="live"
+        ):
+            await uow.listing_issues.close_open(row.id, resolution_for("status_sync"))
+        assert await close_settled_questions(uow, made.listing_id) == 1
+    assert await _asked(api, amz) == []
+    assert _closed(amz, task) == ("cancelled", "issues_closed")
+    refused = await publish_one(api, amz.pub, made)
+    assert refused["error"]["error_code"] == "DUPLICATE_SUBMISSION_BLOCKED"
+    assert amz.writes() == before
