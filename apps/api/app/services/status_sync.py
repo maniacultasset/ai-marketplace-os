@@ -9,7 +9,9 @@ invariant 9). No I/O.
   inactive; all removed → removed; else not_submitted (a published listing never reads
   not_submitted: an unseen item stays processing).
 - `sync_decision(...)`: what one sync writes. A SKU the marketplace no longer knows is `removed`
-  if it was live, else still `processing`. On a `published` listing: live or partially live →
+  if it was live, else still `processing`; a size of a family that was refused or not sent, and
+  never made (`never_made`), keeps that state, while the listing's own state counts it as
+  `processing`: a new one would allow the refused version again. On a `published` listing: live or partially live →
   `live_*` stamped, the open submission `accepted → live`, the daily poll; rejected →
   `failed/marketplace_rejected` (submission `rejected`), except SI11 T18 (CP-D13): a blocking
   read error of class `account_permission` (only the marketplace can approve the brand or
@@ -47,7 +49,7 @@ invariant 9). No I/O.
 from __future__ import annotations
 
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Final, Literal
@@ -163,6 +165,10 @@ def field_error(read: ItemRead) -> bool:
     return read.not_buyable and read.state != "inactive"
 
 
+NEVER_MADE: Final = frozenset({"rejected", "not_submitted"})
+"""The states of a size the marketplace never took, as the send wrote them."""
+
+
 def _item_state(read: ItemRead, previous: str | None, *, published: bool) -> str:
     if read.state is None:
         return "removed" if previous == "live" else "processing"
@@ -195,9 +201,10 @@ def sync_decision(
     previous: Mapping[str, str],
     submission_open: bool,
     missing_for: Mapping[str, timedelta] | None = None,
+    never_made: Collection[str] = frozenset(),
 ) -> SyncDecision:
     """What one sync writes (module docstring). `missing_for`: how long ago each item that is
-    `removed` now became so."""
+    `removed` now became so. `never_made`: the sizes of a family the marketplace never took."""
     sold = [r for r in reads if not r.parent] or list(reads)
     all_missing = bool(sold) and all(r.state is None for r in sold)
     before = [previous.get(r.seller_sku, "") for r in sold]
@@ -214,6 +221,7 @@ def sync_decision(
         reads=reads,
         previous=previous,
         submission_open=submission_open,
+        never_made=never_made,
     )
     if decision.listing_to is None or not (all_missing or current_state in ON_SALE):
         return decision
@@ -242,6 +250,7 @@ def _decide(
     reads: Sequence[ItemRead],
     previous: Mapping[str, str],
     submission_open: bool,
+    never_made: Collection[str] = frozenset(),
 ) -> SyncDecision:
     partial = status == "failed" and reason == "publish_partial"
     if status != "published" and not partial:
@@ -251,6 +260,10 @@ def _decide(
         for r in reads
     }
     states = [items[r.seller_sku] for r in reads if not r.parent] or list(items.values())
+    for r in reads:
+        before = previous.get(r.seller_sku)
+        if r.state is None and r.seller_sku in never_made and before in NEVER_MADE:
+            items[r.seller_sku] = before  # for the item alone: `states` has it as `processing`
     agg = aggregate(states)
     if partial:
         agg = "processing" if agg in ("removed", "not_submitted") else agg

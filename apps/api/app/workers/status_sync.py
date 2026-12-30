@@ -41,7 +41,8 @@ That is still one look: a live listing not found stays published until a look so
 not find it either (`status_sync`, "The second look").
 A SKU that is not found stores no snapshot; the first read that finds it again always stores one
 (`_missed_at`), also when it shows nothing new. With monitoring on, `raise_gone` opens its alert
-here, on a normal and on a watched read.
+here, on a normal and on a watched read. So does `raise_not_shown` for a size of a family that the
+marketplace accepted more than a day ago and never showed.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.publish import ListingResult
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.adapters.registry import adds_sizes
 from app.core.config import get_settings
 from app.core.flags import marketplace_enabled, v2_feature_on
 from app.core.logging import get_logger
@@ -66,7 +68,7 @@ from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import listing_snapshots
 from app.services.listing_health import verify as verify_fix
 from app.services.monitoring.gate import monitoring_on
-from app.services.monitoring.inbox import ListingRef, raise_gone
+from app.services.monitoring.inbox import ListingRef, raise_gone, raise_not_shown
 from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
 from app.workers.errors import JobFailed, RetryableJobError
@@ -306,14 +308,18 @@ async def _tell_gone(
     account_id: uuid.UUID,
     missing: frozenset[str],
 ) -> None:
-    """V2 week 2 T41: the alert of the SKUs this read did not find, in its own savepoint after the
-    sync's writes: a database or value error inside it is logged and never costs the read."""
+    """V2 week 2 T41: the alerts of the SKUs this read did not find, in their own savepoint after
+    the sync's writes: a database or value error inside it is logged and never costs the read."""
     await uow.session.flush()
     try:
         async with uow.session.begin_nested():
             told = await raise_gone(
                 uow, listing=listing, account_id=account_id, missing=missing, job_id=job_run_id
             )
+            if adds_sizes(listing.marketplace):
+                told += await raise_not_shown(
+                    uow, listing=listing, missing=missing, job_id=job_run_id
+                )
     except CrossTenantQueryError:
         raise
     except (SQLAlchemyError, ValueError) as exc:

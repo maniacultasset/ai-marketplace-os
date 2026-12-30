@@ -51,6 +51,7 @@ from app.services.status_sync import (
     GONE_AFTER,
     GONE_RECHECK,
     MAX_POLLS,
+    NEVER_MADE,
     ItemRead,
     SyncDecision,
     next_slot,
@@ -263,6 +264,18 @@ async def _missing_for(
     return {sku: GONE_AFTER if at is None else now - at for sku, at in since.items()}
 
 
+async def _never_made(
+    uow: TenantUnitOfWork, listing: Any, rows: Mapping[str, Any]
+) -> frozenset[str]:
+    """The sizes of a family that the marketplace never took from Kuinn. An item a read found to be
+    Kuinn's keeps the state its send wrote, so the sends say it, not the state."""
+    if len(rows) < 2 or not adds_sizes(listing.marketplace):
+        return frozenset()
+    if not any(row.marketplace_state in NEVER_MADE for row in rows.values()):
+        return frozenset()
+    return frozenset(rows) - await uow.submissions.accepted_skus(listing.id)
+
+
 async def _waits_for_answer(uow: TenantUnitOfWork, listing: Any) -> bool:
     if (listing.status, listing.status_reason) != ("failed", "publish_failed"):
         return False
@@ -311,6 +324,7 @@ async def apply_sync(
         previous={sku: r.marketplace_state for sku, r in rows.items()},
         submission_open=open_row is not None and open_row.outcome == "accepted",
         missing_for=await _missing_for(uow, reads, rows),
+        never_made=await _never_made(uow, listing, rows),
     )
     if decision.marketplace_state is None:
         return decision
@@ -354,7 +368,9 @@ async def apply_sync(
     # so are those of a size it refuses while the others of its family still wait (`adds_sizes`):
     # the send ends only with the last of them, and an open issue keeps the job it was first told by
     a_size = (
-        len(rows) > 1 and adds_sizes(listing.marketplace) and "rejected" in decision.items.values()
+        len(rows) > 1
+        and adds_sizes(listing.marketplace)
+        and "rejected" in {decision.items.get(r.seller_sku) for r in reads if r.state is not None}
     )
     refuses = decision.submission_to == "rejected" or a_size
     refused_send = open_row if refuses else None
