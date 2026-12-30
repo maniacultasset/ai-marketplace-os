@@ -214,6 +214,8 @@ def _audit(pub: PubWorld, action: str, reason: str | None = None) -> None:
         ("one_off", False),  # a staff command leaves only its audit row
         ("token_renewed", True),  # the login service is not the seller account
         ("skipped", True),  # nothing was read
+        ("fresh_scan", False),  # a check a person starts reads the listing first
+        ("stored_scan", True),  # any other check reads what is stored
     ],
 )
 async def test_what_may_have_been_answered_in_between(
@@ -231,6 +233,16 @@ async def test_what_may_have_been_answered_in_between(
     elif between == "skipped":
         done = {"skipped": True}
         _job(pub, status="succeeded", started_at=now, finished_at=now, result_json=done)
+    elif between in ("fresh_scan", "stored_scan"):
+        _job(
+            pub,
+            kind="health_scan",
+            entity_type="health_scan",
+            payload_json={"reason": "manual" if between == "fresh_scan" else "monitor"},
+            status="succeeded",
+            started_at=now,
+            finished_at=now,
+        )
     elif between == "connected_again":
         _audit(pub, "marketplace_account.reconnected")
     elif between == "one_off":
@@ -260,6 +272,26 @@ async def test_an_answer_for_another_size_is_no_refusal_of_the_account(
     with pytest.raises(RetryLater):
         await _sync(pub, made.listing_id)
     assert len(asked) == 2
+
+
+async def test_a_refusal_while_the_token_is_not_renewed_is_no_refusal_of_the_account(
+    api: httpx.AsyncClient, pub: PubWorld, amazon: dict[str, bool]
+) -> None:
+    """The last renewal of the token failed (our app was refused, or no answer came): the reads
+    are tried again, as any failed read, and the seller is asked nothing."""
+    from app.workers.errors import RetryLater
+
+    one, two = await _two(api, pub, amazon)
+    pub.conn.execute(
+        "UPDATE marketplace_accounts SET last_refresh_error_code = 'MARKETPLACE_UNKNOWN_ERROR' "
+        "WHERE id = %s",
+        [_account(pub)],
+    )
+    for listing in (one, two):
+        with pytest.raises(RetryLater):
+            await _sync(pub, listing)
+        _later(pub, 61)
+    assert _tasks(pub) == []
 
 
 async def test_two_refused_imports_ask_for_one_reconnect(

@@ -6,7 +6,8 @@ An earlier refusal is a listing read or a catalog import that ended `failed` wit
 `ACCOUNT_PERMISSION_DENIED` before the marketplace had answered anything in it. It counts when it
 ended at least `APART` ago and nothing after it may have been answered. What cannot be told is taken
 as an answer: a job still at work, one that ended any other way, a session no known job owns. A job
-that never started, or was skipped, asked nothing.
+that never started, or was skipped, asked nothing, and a health check reads the marketplace only when
+a person starts it (`app.workers.scan_refresh`).
 
 Two refusals of one listing may be about that listing, so the two must name different listings, or
 one of them must be the import, which asks for the whole account."""
@@ -37,7 +38,8 @@ _REFUSED_BEFORE: Final = text("""
         FROM job_runs j
         LEFT JOIN listings l ON l.tenant_id = j.tenant_id AND l.id = j.listing_id
        WHERE j.tenant_id = :t AND j.id <> :job AND j.queued_at > now() - :lookback
-         AND (j.kind IN ('listing_status_sync', 'listing_publish', 'health_scan')
+         AND (j.kind IN ('listing_status_sync', 'listing_publish')
+              OR (j.kind = 'health_scan' AND j.payload_json->>'reason' IN ('manual', 'bulk'))
               OR (j.kind = 'bulk_import'
                   AND (j.entity_type = 'competitor_refresh'
                        OR (j.entity_type = 'catalog_import' AND j.entity_id = :a))))
@@ -67,11 +69,24 @@ _REFUSED_BEFORE: Final = text("""
               OR r.listing_id <> CAST(:listing AS uuid)))
     """)
 
+_TOKEN_IN_DOUBT: Final = text("""
+    SELECT EXISTS (
+      SELECT 1 FROM marketplace_accounts a
+       WHERE a.tenant_id = :t AND a.id = :a
+         AND (a.last_refresh_error_code IS NOT NULL OR a.expires_at <= now()))
+    """)
+
 
 class AccountRefusalRepository:
     def __init__(self, db: Any, tenant_id: uuid.UUID) -> None:
         self.db = db
         self.tenant_id = tenant_id
+
+    async def token_in_doubt(self, account_id: uuid.UUID) -> bool:
+        """Did the last renewal of the token fail, or is the stored token past its time? A refused
+        call then speaks of the token (or of our app, which renews it), not of the account."""
+        params = {"t": self.tenant_id, "a": account_id}
+        return bool((await self.db.execute(_TOKEN_IN_DOUBT, params)).scalar_one())
 
     async def refused_before(
         self,

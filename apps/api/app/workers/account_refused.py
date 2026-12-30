@@ -23,12 +23,21 @@ from app.workers.alerting import alert
 from app.workers.registry import JobContext
 
 
+async def token_in_doubt(ctx: JobContext, account_id: uuid.UUID) -> bool:
+    """Is a refused read of the account now better explained by its token?"""
+    async with tenant_uow(ctx.tenant_id) as uow:
+        refusals = AccountRefusalRepository(uow.session, ctx.tenant_id)
+        return await refusals.token_in_doubt(account_id)
+
+
 async def note_refused_account(
     ctx: JobContext, account_id: uuid.UUID, marketplace: str, *, listing_id: uuid.UUID | None = None
 ) -> None:
     """Called while the refused job still runs; its own short transaction, safe to repeat."""
     async with tenant_uow(ctx.tenant_id) as uow:
         refusals = AccountRefusalRepository(uow.session, ctx.tenant_id)
+        if await refusals.token_in_doubt(account_id):
+            return
         opened = await refusals.refused_before(
             account_id, job_id=ctx.job_run_id, request_id=ctx.request_id, listing_id=listing_id
         ) and await uow.human_tasks.open_reconnect(account_id, REFUSED_READS_REASON)

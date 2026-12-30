@@ -13,7 +13,7 @@ DW7; invariant 1).
    reader (`open_reader`), never a mutating adapter; a failed read raises `RetryableJobError`,
    and an account that refuses to open (it turned non-active after step 1) fails the job with
    AUTH_EXPIRED. When Amazon refuses the account (403) before it answered anything in this job,
-   the job fails with ACCOUNT_PERMISSION_DENIED and no retry, so the refusal is stored under its
+   and the account's token is in order, the job fails with ACCOUNT_PERMISSION_DENIED and no retry, so the refusal is stored under its
    own name for `note_refused_account`; the listing keeps its state and gets its next slot, as
    after any failed read.
 3. The writes happen in the wrapper's fenced terminal transaction (`persist`,
@@ -72,7 +72,7 @@ from app.services.monitoring.gate import monitoring_on
 from app.services.monitoring.inbox import ListingRef, raise_gone
 from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
-from app.workers.account_refused import note_refused_account
+from app.workers.account_refused import note_refused_account, token_in_doubt
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
 from app.workers.readers import (
@@ -155,7 +155,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
                     if _absent(got) not in (None, absent):
                         raise ReadFailed("two different answers")
             except AccountRefused:
-                if answered or marketplace != "amazon":
+                if answered or marketplace != "amazon" or await token_in_doubt(ctx, account):
                     raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
                 await note_refused_account(ctx, account, marketplace, listing_id=payload.listing_id)
                 raise JobFailed(account_refused_report(), alert=True) from None
