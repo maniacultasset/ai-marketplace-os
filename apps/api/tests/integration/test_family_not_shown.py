@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from app.core.config import get_settings
+from app.services.monitoring.inbox import gone_text
 
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
@@ -150,6 +151,77 @@ async def test_a_single_product_never_shown_gives_no_such_alert(
     _answered_ago(amz, made, 25)
     await _sync(amz.pub, made.listing_id)
     assert _alerts(amz.pub, made.listing_id) == []
+
+
+# ---- a size the marketplace showed once ----
+
+
+def _has(amz: AmzWorld, one: Family, sku: str) -> tuple[Any, ...]:
+    """What Kuinn keeps of an item it once read: its id, its stored reads, no time on sale."""
+    (row,) = amz.pub.rows(
+        "SELECT i.external_id IS NOT NULL, i.live_confirmed_at IS NOT NULL, (SELECT count(*) FROM "
+        "listing_snapshots s WHERE s.seller_sku = i.seller_sku) FROM listing_items i "
+        "WHERE i.listing_id = %s AND i.seller_sku = %s",
+        [one.made.listing_id, sku],
+    )
+    return row
+
+
+@pytest.mark.parametrize("mode", ["discoverable", "inactive", "rejected", "no_asin"])
+async def test_a_size_read_once_is_never_called_not_shown(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, mode: str
+) -> None:
+    """In the account with no stock, or refused at a read: one read that misses it is no news."""
+    one, size = await _hidden(api, amz)
+    amz.state.spapi_get[size] = mode
+    await _sync(amz.pub, one.made.listing_id)
+    assert _has(amz, one, size) == (mode != "no_asin", False, 1)
+    _answered_ago(amz, one, 75)
+    amz.state.spapi_get[size] = "gone"
+    for _ in range(2):
+        await _sync(amz.pub, one.made.listing_id)
+        assert _alerts(amz.pub, one.made.listing_id) == []
+
+
+async def test_an_alert_that_ended_does_not_come_back(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    one, lost = await _hidden(api, amz)
+    _answered_ago(amz, one, 25)
+    for mode in ("gone", "discoverable", "gone", "discoverable", "gone"):
+        amz.state.spapi_get[lost] = mode
+        await _sync(amz.pub, one.made.listing_id)
+        await run_pass(amz.pub, one.made.listing_id)
+        told = [a[1:3] for a in _alerts(amz.pub, one.made.listing_id)]
+        assert told[1:] == [] and told[0][1] == _told(lost)
+    assert told[0][0] == "resolved"
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["at once", "told before"])
+async def test_a_whole_listing_not_shown_is_one_alert(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, before: bool
+) -> None:
+    """Three sizes were on sale and one was never shown. The listing's own alert speaks for all;
+    once the others are back, the one that never came is told again."""
+    one, lost = await _hidden(api, amz)
+    await _sync(amz.pub, one.made.listing_id)
+    _answered_ago(amz, one, 25)
+    if before:
+        await _sync(amz.pub, one.made.listing_id)
+        assert [a[2] for a in _alerts(amz.pub, one.made.listing_id)] == [_told(lost)]
+    for sku in one.sizes:
+        amz.state.spapi_get[sku] = "gone"
+    for _ in range(2):
+        await _sync(amz.pub, one.made.listing_id)
+        await run_pass(amz.pub, one.made.listing_id)
+        told = [a[2] for a in _alerts(amz.pub, one.made.listing_id) if a[1] == "open"]
+        assert told == [gone_text()]
+    for sku in one.sizes:
+        amz.state.spapi_get[sku] = "gone" if sku == lost else "buyable"
+    await _sync(amz.pub, one.made.listing_id)
+    await run_pass(amz.pub, one.made.listing_id)
+    told = [a[2] for a in _alerts(amz.pub, one.made.listing_id) if a[1] == "open"]
+    assert told == [_told(lost)]
 
 
 # ---- a size the marketplace never took ----

@@ -42,7 +42,7 @@ not find it either (`status_sync`, "The second look").
 A SKU that is not found stores no snapshot; the first read that finds it again always stores one
 (`_missed_at`), also when it shows nothing new. With monitoring on, `raise_gone` opens its alert
 here, on a normal and on a watched read. So does `raise_not_shown` for a size of a family that the
-marketplace accepted more than a day ago and never showed.
+marketplace accepted more than a day ago and no read ever found.
 """
 
 from __future__ import annotations
@@ -318,7 +318,7 @@ async def _tell_gone(
             )
             if adds_sizes(listing.marketplace):
                 told += await raise_not_shown(
-                    uow, listing=listing, missing=missing, job_id=job_run_id
+                    uow, listing=listing, account_id=account_id, missing=missing, job_id=job_run_id
                 )
     except CrossTenantQueryError:
         raise

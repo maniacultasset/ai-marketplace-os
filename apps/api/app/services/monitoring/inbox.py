@@ -80,7 +80,9 @@ writes over it. It closes or changes its text like any not-buyable alert, on a f
 A size of a family that the marketplace accepted and has not shown (`raise_not_shown`) was never
 live, so no event and no gone read tells of it. A day after the listing's last answered send the
 status read raises it, once, on the same key. It closes on the first snapshot of the SKU, on sale or
-not: it is there. One the seller put away stays away, and hides no later loss of the size.
+not: it is there, and it is never called not shown again. One read once and never live that is
+missing later has no alert, as before. While the whole listing is gone, the alert of the listing
+speaks for this size too. One the seller put away stays away, and hides no later loss of the size.
 """
 
 from __future__ import annotations
@@ -887,18 +889,38 @@ def is_not_shown_text(message: str) -> bool:
 
 
 async def raise_not_shown(
-    uow: TenantUnitOfWork, *, listing: ListingRef, missing: frozenset[str], job_id: uuid.UUID | None
+    uow: TenantUnitOfWork,
+    *,
+    listing: ListingRef,
+    account_id: uuid.UUID,
+    missing: frozenset[str],
+    job_id: uuid.UUID | None,
 ) -> int:
     """Tell the seller about each size in `missing`, which this read did not find, that the
-    marketplace accepted at least `NOT_SHOWN_AFTER` ago and Kuinn never read live (module
-    docstring); the rows written. The caller asks it only where a family gets its sizes one by
-    one."""
-    never_live = sorted(
+    marketplace accepted at least `NOT_SHOWN_AFTER` ago and no read ever found: a found one leaves
+    its id or a snapshot, on sale or not (module docstring). The rows written. The caller asks it
+    only where a family gets its sizes one by one."""
+    sizes = [i for i in await uow.listing_items.for_listing(listing.id) if i.item_role == "child"]
+    absent = sorted(
         i.seller_sku
-        for i in await uow.listing_items.for_listing(listing.id)
-        if i.item_role == "child" and i.seller_sku in missing and i.live_confirmed_at is None
+        for i in sizes
+        if i.seller_sku in missing and i.live_confirmed_at is None and i.external_id is None
     )
-    if not never_live:
+    if not absent:
+        return 0
+    code = ErrorCode.LISTING_NOT_BUYABLE
+    if all(i.seller_sku in missing for i in sizes) and any(i.live_confirmed_at for i in sizes):
+        # one problem, one alert: `raise_gone` tells it for the whole listing
+        for sku in absent:
+            row = await uow.listing_issues.open_row(
+                listing.id, monitor_key(LISTING_FIELD, code, sku)
+            )
+            if row is not None and is_not_shown_text(row.message):
+                await uow.listing_issues.close_open(row.id, REVALIDATED_CLEAN)
+        return 0
+    found = await uow.listing_snapshots.latest_sides(account_id, absent, price_of=lambda _: None)
+    never_shown = [sku for sku in absent if sku not in found]
+    if not never_shown:
         return 0
     last = await uow.submissions.latest(listing.id)
     if last is None or last.responded_at is None:
@@ -906,9 +928,8 @@ async def raise_not_shown(
     if await uow.job_runs.db_now() - last.responded_at < NOT_SHOWN_AFTER:
         return 0
     accepted = await uow.submissions.accepted_skus(listing.id)
-    code = ErrorCode.LISTING_NOT_BUYABLE
     written = 0
-    for sku in never_live:
+    for sku in never_shown:
         key = monitor_key(LISTING_FIELD, code, sku)
         if sku not in accepted or await uow.listing_issues.open_row(listing.id, key) is not None:
             continue
