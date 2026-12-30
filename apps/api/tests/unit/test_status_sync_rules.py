@@ -570,6 +570,8 @@ async def test_a_not_found_read_closes_no_amazon_row(
     monkeypatch: pytest.MonkeyPatch, states: list[str | None], closes: bool
 ) -> None:
     asked: list[bool] = []
+    barcode = SimpleNamespace(id=uuid.uuid4(), field_path="facts.identifier", dedupe_key="b")
+    ended: list[Any] = []
 
     async def issues(*args: Any, close: bool) -> None:
         asked.append(close)
@@ -609,6 +611,13 @@ async def test_a_not_found_read_closes_no_amazon_row(
         async def move(self, *args: Any, **kw: Any) -> None:
             return None
 
+        async def open_errors(self, *args: Any, **kw: Any) -> list[Any]:
+            return [barcode]
+
+        async def close_open(self, issue_id: Any, resolution: str) -> bool:
+            ended.append((issue_id, resolution))
+            return True
+
     repo = _Repo()
     uow: Any = SimpleNamespace(
         listings=repo, listing_items=repo, submissions=repo, listing_issues=repo
@@ -616,6 +625,7 @@ async def test_a_not_found_read_closes_no_amazon_row(
     reads = [ItemRead(f"S{i}", state) for i, state in enumerate(states)]
     await sso.apply_sync(uow, uuid.uuid4(), listing.id, reads)
     assert asked == [closes]
+    assert ended == ([(barcode.id, "marketplace_cleared")] if closes else [])
 
 
 # ---- a live listing the marketplace does not find is looked for twice before it stops ----

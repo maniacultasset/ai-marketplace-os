@@ -171,6 +171,17 @@ async def _sync_read_issues(
     )
 
 
+async def _close_barcode(uow: TenantUnitOfWork, listing: Any, merged: Sequence[ErrorItem]) -> None:
+    """A read names no barcode field, so the scope of its fields never closes a refusal of the
+    barcode: it is over once the item is read without it. The warning about a barcode Kuinn did
+    not send is no such refusal and stays (`publish_outcome`)."""
+    source = adapter_source(listing.marketplace)
+    still = {dedupe_key(source, e) for e in merged}
+    for row in await uow.listing_issues.open_errors(listing.id, [source], channel="live"):
+        if fact_key(row.field_path) == "identifier" and row.dedupe_key not in still:
+            await uow.listing_issues.close_open(row.id, resolution_for("status_sync"))
+
+
 def _shows_no_error(reads: Sequence[ItemRead]) -> bool:
     """Every SKU was found and none carries an ERROR issue (an unknown SKU, or no read at all,
     proves nothing)."""
@@ -325,9 +336,20 @@ async def apply_sync(
     await _settle(uow, listing, decision, merged)
     # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
     found = all(r.state is not None for r in reads)
+    refused_send = open_row if decision.submission_to == "rejected" else None
     await _sync_read_issues(
-        uow, job_id, listing, merged, item_ids, scope, close=published and found
+        uow,
+        # the errors that refuse a send are that send's, as if its own answer had carried them: a
+        # task behind one of them, closed by a person, then lets the same version go out again
+        job_id if refused_send is None else refused_send.job_id,
+        listing,
+        merged,
+        item_ids,
+        scope,
+        close=published and found,
     )
+    if published and found:
+        await _close_barcode(uow, listing, merged)
     # a scan reads the marketplace live, so its C02 row can be older than this sync's rows
     await close_marketplace_row(
         uow,

@@ -67,6 +67,8 @@ def test_a_refused_barcode_leads_to_the_barcode_and_the_proof(code: str) -> None
     text = _step(code)
     assert "barcode" in text and "GS1 certificate" in text and code in text
     assert "close this task" in text and "send the listing again" in text
+    # an update never carries a barcode, so a change in Kuinn does not reach a listing Amazon has
+    assert "If Amazon already has the listing, correct it in Seller Central instead." in text
     assert "pproval" not in text and "category" not in text
 
 
