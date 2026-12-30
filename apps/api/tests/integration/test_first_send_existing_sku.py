@@ -372,7 +372,7 @@ async def test_our_own_item_is_counted_once_and_not_sent_twice(
     assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
-async def test_a_family_that_arrived_in_part_is_sent_again_whole(
+async def test_a_family_that_arrived_in_part_gets_only_the_rest(
     api: httpx.AsyncClient, amz: AmzWorld, wire: Wire
 ) -> None:
     parent, kids = _family(amz.pub)
@@ -383,6 +383,8 @@ async def test_a_family_that_arrived_in_part_is_sent_again_whole(
     assert await _run(job_id) == "ended"
     assert _outcomes(amz, made) == [(1, "create", "accepted", None)]
     assert {sku for _seller, sku in amz.state.spapi_items} == {parent, *kids}
+    puts = [c["path"].rsplit("/", 1)[1] for c in amz.state.calls if c["method"] == "PUT"]
+    assert sorted(puts) == sorted([parent, *kids])  # each once, the first one too
 
 
 async def test_an_open_send_with_no_note_does_not_claim_the_item(
