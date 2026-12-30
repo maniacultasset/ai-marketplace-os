@@ -10,6 +10,7 @@ from app.adapters.oauth.amazon import AmazonOAuthClient
 from app.adapters.oauth.base import (
     SELLER_ID_RE,
     CallbackParams,
+    OAuthAppRefusedError,
     OAuthClient,
     OAuthError,
     OAuthProtocolError,
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 __all__ = [
     "SELLER_ID_RE",
     "CallbackParams",
+    "OAuthAppRefusedError",
     "OAuthClient",
     "OAuthError",
     "OAuthProtocolError",
