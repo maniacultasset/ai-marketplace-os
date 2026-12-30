@@ -95,7 +95,7 @@ async def judge(
     if gone and not shown:
         message = GONE_MESSAGE.format(name=name, sku=gone[0])
         raise JobFailed(refusal_report(ErrorCode.SUBMISSION_NOT_APPLIED, "listing", message))
-    sends = await _sends(tenant_id, item)
+    sends, refused_later = await _sends(tenant_id, item)
     others = {sku: tuple(paths) for sku, paths in asked.items() if sku not in {*shown, *gone}}
     try:
         choice: UpdateChoice = update_rule(marketplace).judge_update(
@@ -106,6 +106,7 @@ async def judge(
             tags=tags,
             changed_text=changed_text,
             alone=not others,
+            each=refused_later,
         )
     except UpdateStoppedError as exc:
         stop = exc.item
@@ -175,8 +176,9 @@ async def _read(
     return shown, gone
 
 
-async def _sends(tenant_id: uuid.UUID, item: AdapterListing) -> list[PastSend]:
-    """The listing's newest sends with their files, newest first."""
+async def _sends(tenant_id: uuid.UUID, item: AdapterListing) -> tuple[list[PastSend], bool]:
+    """(the listing's newest sends with their files, newest first; whether a later read refused the
+    newest one the marketplace took)."""
     listing_id = item.listing_id
     async with tenant_uow(tenant_id) as uow:
         rows = (await uow.submissions.sends_of([listing_id])).get(listing_id, [])
@@ -206,7 +208,8 @@ async def _sends(tenant_id: uuid.UUID, item: AdapterListing) -> list[PastSend]:
                 silent=frozenset(silent.get(row.payload_key, ())),
             )
         )
-    return out
+    taken = [row for row in rows if _state(row) == "taken"]
+    return out, bool(taken) and taken[0].refused_later
 
 
 def _state(row: SendRow) -> State:

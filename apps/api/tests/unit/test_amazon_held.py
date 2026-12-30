@@ -17,7 +17,7 @@ from app.adapters.amazon import held
 from app.adapters.amazon.held import judge_update
 from app.adapters.amazon.mapping import IMAGE_NAMES, build
 from app.adapters.amazon.sent import sent_record
-from app.adapters.base import AdapterListing, SellerFacts, fact_paths, submitted_fields
+from app.adapters.base import AdapterListing, Held, SellerFacts, fact_paths, submitted_fields
 from app.adapters.snapshots import SnapshotRead
 from app.adapters.updates import PastSend, UpdateChoice, UpdateStoppedError
 from app.services.publish_rules import adopted_patch_paths
@@ -27,11 +27,13 @@ from mkos_schemas.enums import ImageSlot
 from mkos_schemas.listing import ImageRef
 from tests.adapters.amazon_support import (
     SELLER_FACTS,
+    amazon_adapter,
     amazon_family,
     amazon_item,
     listing,
     with_facts,
 )
+from tests.support.fake_marketplace import build_fake
 
 OFFER = "purchasable_offer"
 TITLE, TEXT, BULLETS = "item_name", "product_description", "bullet_point"
@@ -172,6 +174,7 @@ def _judge(
     asked: Mapping[str, Sequence[str]] | None = None,
     published: AdapterListing | None = None,
     alone: bool = True,
+    each: bool = False,
 ) -> UpdateChoice:
     before = None if published is None else published.listing
     return judge_update(
@@ -182,6 +185,7 @@ def _judge(
         tags=_tags(item),
         changed_text=() if before is None else adopted_patch_paths(before, item.listing),
         alone=alone,
+        each=each,
     )
 
 
@@ -723,3 +727,31 @@ def test_beside_a_size_that_goes_whole_no_text_goes_for_nothing() -> None:
     assert not _judge(old, [_took(old)], _amazon(old), alone=False).fields
     parent = old.units()[0].seller_sku
     assert _judge(old, [_took(old)], _amazon(old)).fields == {parent: ("content.title",)}
+
+
+def test_after_a_later_refusal_every_size_gets_a_text_and_no_price() -> None:
+    old = _family(["499"] * 3)
+    new = _family(["499", "499", "449"])
+    parent, small, medium, large = (u.seller_sku for u in old.units())
+    choice = _judge(new, [_took(old)], _amazon(old), each=True)
+    assert set(choice.fields) == {parent, small, medium, large}
+    for sku in (parent, small, medium):
+        assert set(_request(new, choice, sku)) == {TITLE}
+    assert set(_request(new, choice, large)) == {OFFER}  # it has a change of its own
+
+
+async def test_a_retry_of_the_whole_item_carries_and_tells_nothing_of_what_is_held() -> None:
+    app = build_fake()
+    adapter = amazon_adapter(app)
+    sent = amazon_item()
+    await adapter.create_listing(sent)
+    app.state.fake.calls.clear()
+    price = frozenset({"facts.selling_price", "facts.mrp"})
+    own = {sent.seller_sku: Held(names=frozenset({OFFER}), paths=price)}
+    result = await adapter.update_listing(
+        replace(sent, held=own), fields={sent.seller_sku: ["listing", *price]}
+    )
+    (call,) = app.state.fake.calls
+    assert f"/attributes/{TITLE}" in str(call["body"]) and OFFER not in str(call["body"])
+    told = {f.field: f.status for f in result.fields}
+    assert told["content.title"] == "succeeded" and not price & set(told)

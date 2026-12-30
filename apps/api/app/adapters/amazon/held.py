@@ -13,7 +13,8 @@ shows now.
 4. not known what Amazon last took (`{"unknown": true}`): a price goes only when Amazon has none, or
    has one Kuinn sent; a text when this version changed it; a fact stays out; a photo goes;
 5. nothing left at all: one text that Amazon shows exactly as the version has it, which changes
-   nothing and lets the send end as any other. No such text: no fields.
+   nothing and lets the send end as any other. No such text: no fields. After a send that a later
+   read refused, every item with nothing left gets one: Amazon has to look at each again.
 
 **What Amazon last took** of one attribute is searched from the newest send back. A send counts when
 Amazon took it, without what Amazon refused of it. `left_out` in its file hands on an older value;
@@ -567,12 +568,14 @@ def judge_update(
     tags: Mapping[UUID, str],
     changed_text: Collection[str],
     alone: bool = True,
+    each: bool = False,
 ) -> UpdateChoice:
     """The rule of the module docstring for the items of `asked`. `item` carries its photo links;
     `sends` are the listing's earlier ones, newest first; `shown` has the read of each asked item;
     `tags` names the photos as the files do; `changed_text` are the paths whose text differs from
     the published version. `alone`: nothing else goes with this send, so with nothing left one
-    unchanged text does. Raises `UpdateStoppedError`."""
+    unchanged text does; `each`: one of every item with nothing left. Raises
+    `UpdateStoppedError`."""
     files = [_File(send, item) for send in sends]
     ours = _items(item, asked, tags)
     fields: dict[str, tuple[str, ...]] = {}
@@ -612,8 +615,9 @@ def judge_update(
             dropped[sku] = gone
         if going := [name for name in one.carried if name not in held[sku].names]:
             fields[sku] = _answers_for(one, asked[sku], going, held[sku])
-    if not fields and alone:
-        _add_still(ours, shown, fields, held, left_out)
+    for sku, one in ours.items():
+        if (each and sku not in fields) or (alone and not fields):
+            _add_still(sku, one, shown[sku], fields, held, left_out)
     return UpdateChoice(fields, held, left_out, dropped)
 
 
@@ -648,23 +652,23 @@ def _given_up(files: Sequence[_File], sku: str, one: _Item) -> list[str]:
 
 
 def _add_still(
-    ours: Mapping[str, _Item],
-    shown: Mapping[str, SnapshotRead],
+    sku: str,
+    one: _Item,
+    shown: SnapshotRead,
     fields: dict[str, tuple[str, ...]],
     held: dict[str, Held],
     left_out: dict[str, dict[str, Any]],
 ) -> None:
-    """Rule 5: the first text of the first item that Amazon shows exactly as the version has it."""
-    for sku, one in ours.items():
-        for name in STILL_TEXTS:
-            mine = one.values.get(name)
-            if not mine or not texts_shown(mine, shown[sku].attributes.get(name)):
-                continue
-            names = [n for n in one.carried if n != name]
-            held[sku] = _held(names, {*one.carried, name}, one.feeds, {})
-            left_out[sku] = {k: v for k, v in left_out.get(sku, {}).items() if k != name}
-            fields[sku] = tuple(p for p in one.feeds[name] if p in one.one.paths)
-            return
+    """Rule 5: the first text of this item that Amazon shows exactly as the version has it."""
+    for name in STILL_TEXTS:
+        mine = one.values.get(name)
+        if not mine or not texts_shown(mine, shown.attributes.get(name)):
+            continue
+        names = [n for n in one.carried if n != name]
+        held[sku] = _held(names, {*one.carried, name}, one.feeds, {})
+        left_out[sku] = {k: v for k, v in left_out.get(sku, {}).items() if k != name}
+        fields[sku] = tuple(p for p in one.feeds[name] if p in one.one.paths)
+        return
 
 
 def held_again(
