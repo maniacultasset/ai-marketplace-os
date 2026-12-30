@@ -92,11 +92,14 @@ def finished(
     ago: timedelta,
     slug: str = "acme",
     stopped: str | None = None,
+    skus_total: int | None = None,
 ) -> uuid.UUID:
     when = datetime.now(UTC) - ago
     extra: dict[str, Any] = {}
     if stopped is not None:
         extra["result_json"] = {"phase": "content", "stopped": stopped, "partial": True}
+    if skus_total is not None:
+        extra["result_json"] = {"phase": "done", "stopped": None, "skus_total": skus_total}
     if status in ("failed", "dead_letter"):
         # a failed job carries its report (`ck_job_runs_failure_report`)
         extra["error_report_json"] = {
@@ -364,6 +367,17 @@ async def test_an_import_stopped_on_the_switch_or_the_account_never_cools(
     operator who turns the switch back on) can import again at once."""
     account_id = account(gen_world)
     finished(gen_world, account_id, "succeeded", timedelta(hours=1), stopped=stopped)
+    response = await post(api, gen_world, body_of(account_id))
+    assert response.status_code == 202
+
+
+async def test_an_import_that_found_no_listings_never_cools(
+    api: httpx.AsyncClient, gen_world: GenWorld, import_on: None
+) -> None:
+    """Amazon had nothing to give (an empty report, or a cancelled one): nothing was read, so a
+    seller who has listings by now reads them at once."""
+    account_id = account(gen_world)
+    finished(gen_world, account_id, "succeeded", timedelta(hours=1), skus_total=0)
     response = await post(api, gen_world, body_of(account_id))
     assert response.status_code == 202
 

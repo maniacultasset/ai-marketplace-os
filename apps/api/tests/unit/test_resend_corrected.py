@@ -32,11 +32,13 @@ async def _resent(
     reason: str = "publish_failed",
     published: bool = False,
     code: str | None = None,
+    state: str = "live",
 ) -> list[list[str]]:
     listing = SimpleNamespace(
         id=uuid.uuid4(),
         status=status,
         status_reason=reason,
+        marketplace_state=state,
         published_version_id=uuid.uuid4() if published else None,
     )
     made: list[list[str]] = []
@@ -113,6 +115,17 @@ async def test_only_a_failed_listing(monkeypatch: pytest.MonkeyPatch, status: st
     assert await _resent(monkeypatch, SMALL, {"mrp"}, SMALL_PRICE, status=status) == []
 
 
+@pytest.mark.parametrize("state", ["inactive", "live", "partially_live", "processing"])
+async def test_a_published_listing_only_while_it_is_not_for_sale(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    seen: dict[str, Any] = {"status": "published", "reason": None, "published": True}
+    made = await _resent(monkeypatch, SMALL, {"mrp"}, SMALL_PRICE, state=state, **seen)
+    assert made == ([["facts.mrp"]] if state == "inactive" else [])
+    same = await _resent(monkeypatch, SMALL, {"identifier"}, SMALL_BARCODE, state=state, **seen)
+    assert same == []
+
+
 SMALL_BARCODE = "variants[FAM-S].facts.identifier"
 ACTION = "marketplace_action_required"
 
@@ -177,6 +190,19 @@ async def test_a_price_with_a_barcode_never_takes_a_listing_off_its_own_step(
         monkeypatch, SMALL, {"identifier", "mrp"}, SMALL_PRICE, status="blocked", reason=ACTION
     )
     assert found == []
+
+
+@pytest.mark.parametrize(
+    ("published", "state", "made"),
+    [(True, "rejected", True), (True, "removed", False), (False, "rejected", False)],
+)
+async def test_a_price_refused_beside_an_approval_after_the_marketplace_took_the_listing(
+    monkeypatch: pytest.MonkeyPatch, published: bool, state: str, made: bool
+) -> None:
+    """The approval alone never sends that version again, so the corrected price gets its own."""
+    seen: dict[str, Any] = {"published": published, "state": state, "reason": ACTION}
+    found = await _resent(monkeypatch, SMALL, {"mrp"}, SMALL_PRICE, status="blocked", **seen)
+    assert found == ([["facts.mrp"]] if made else [])
 
 
 async def test_an_adopted_listing_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -89,8 +89,11 @@ async def on_embed_requeue(session: Any, old: JobRun, new: JobRun) -> None:
 async def on_sync_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     """The `listing_status_sync` terminal hook (SI11 T7): a dry run's (`op = preview`) own end,
     never a counted poll (CP-D16); a status read's failed-poll count as before. After every
-    terminal of the kind, a check left `pending` behind this job gets its own job (CP-D5)."""
+    terminal of the kind, a check left `pending` behind this job gets its own job (CP-D5), and a
+    question whose last issue the job closed is closed."""
+    from app.repositories.uow import repositories_on
     from app.services import remote_preview
+    from app.services.issue_questions import close_settled_questions
     from app.services.status_sync_outcome import count_failed_poll
 
     if remote_preview.is_preview(job):
@@ -100,6 +103,8 @@ async def on_sync_terminal(session: Any, job: JobRun, outcome: Outcome | None) -
         if job.status == "succeeded" and not _only_looked(job):
             await _read_entry(session, job)
     await remote_preview.enqueue_pending(session, job)
+    if job.listing_id is not None:
+        await close_settled_questions(repositories_on(session, job.tenant_id), job.listing_id)
 
 
 def _only_looked(job: JobRun) -> bool:

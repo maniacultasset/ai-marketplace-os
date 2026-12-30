@@ -264,6 +264,20 @@ async def reconcile_tasks(uow: TenantUnitOfWork, listing: Any) -> int:
     return cancelled
 
 
+async def close_settled_questions(uow: TenantUnitOfWork, listing_id: uuid.UUID) -> int:
+    """After a send or a read: cancel each live task behind the listing's refusals that has no open
+    issue left in any listing. The caller holds the listing's lock, and `reconcile_tasks` takes
+    the product's first, so this waits for no lock: a task another transaction holds is left for
+    the listing's next read. Call it last in the transaction."""
+    cancelled = 0
+    for task_id in await uow.listing_issues.live_task_ids(listing_id):
+        if await uow.human_tasks.cancel_if_closed(task_id, wait=False):
+            cancelled += 1
+    if cancelled:
+        log.info("issues.questions_settled", listing_id=str(listing_id), tasks=cancelled)
+    return cancelled
+
+
 QUESTION_FROM: Final = frozenset({"validated", "needs_review"})
 
 

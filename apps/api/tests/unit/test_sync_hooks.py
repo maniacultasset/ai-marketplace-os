@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from app.core.config import get_settings
-from app.services import job_hooks, remote_preview
+from app.services import issue_questions, job_hooks, remote_preview
 from app.services import status_sync_outcome as sso
 from app.services.status_sync import GONE_RECHECK
 
@@ -34,7 +34,7 @@ def _job(op: str | None) -> Any:
 async def test_hook_routes_by_op(
     monkeypatch: pytest.MonkeyPatch, op: str | None, polls: int, previews: int
 ) -> None:
-    calls: dict[str, int] = {"poll": 0, "preview": 0, "pending": 0}
+    calls: dict[str, int] = {"poll": 0, "preview": 0, "pending": 0, "settled": 0}
 
     async def poll(session: Any, job: Any, outcome: Any) -> None:
         calls["poll"] += 1
@@ -45,11 +45,16 @@ async def test_hook_routes_by_op(
     async def pending(session: Any, job: Any) -> None:
         calls["pending"] += 1
 
+    async def settled(uow: Any, listing_id: Any) -> None:
+        assert calls["pending"] == 1  # it is the last step
+        calls["settled"] += 1
+
+    monkeypatch.setattr(issue_questions, "close_settled_questions", settled)
     monkeypatch.setattr(sso, "count_failed_poll", poll)
     monkeypatch.setattr(remote_preview, "on_terminal", preview)
     monkeypatch.setattr(remote_preview, "enqueue_pending", pending)
     await job_hooks.on_sync_terminal(object(), _job(op), None)
-    assert calls == {"poll": polls, "preview": previews, "pending": 1}
+    assert calls == {"poll": polls, "preview": previews, "pending": 1, "settled": 1}
 
 
 # ---- V2 week 2, T40: a watched read only looks ----
@@ -72,6 +77,10 @@ async def test_a_watched_read_runs_no_resolution(
     async def pending(session: Any, job: Any) -> None:
         calls["pending"] += 1
 
+    async def settled(uow: Any, listing_id: Any) -> None:
+        return None
+
+    monkeypatch.setattr(issue_questions, "close_settled_questions", settled)
     monkeypatch.setattr(job_hooks, "_read_entry", read)
     monkeypatch.setattr(remote_preview, "enqueue_pending", pending)
     job = _job(None)

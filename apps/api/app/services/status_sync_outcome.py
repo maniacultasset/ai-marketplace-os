@@ -10,8 +10,8 @@ when a state changed, so the daily reconciliation stays off the last-activity in
 move, and the open submission's settlement, all in one transaction. A held decision (the first
 "not found" of a live listing, `status_sync`) writes the items and the next look, no state, event or
 settlement of the listing. `count_failed_poll` is the
-terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (or exhausts;
-SI9: a not-buyable listing never exhausts).
+terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (daily after
+the 9th).
 
 `apply_watch(uow, listing_id, seen)` is the one write of a watched read (V2 week 2, T40;
 `status_sync.watched`): the next daily slot and the time of the read. It never moves a status and
@@ -37,11 +37,12 @@ from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
 from app.db.models.ops import JobRun
-from app.repositories.listings import DbNow, JobActor, ListingRepository
+from app.repositories.listings import DbNow, JobActor
 from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.auto_fix.policy import fact_key
 from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
 from app.services.listing_health.mirror import close_marketplace_row
+from app.services.publish_outcome import after_look, unanswered
 from app.services.resolution import reassign
 from app.services.resolution.plan import PRICE_FACTS
 from app.services.resolution.reassign import CATEGORY_PATH
@@ -170,6 +171,17 @@ async def _sync_read_issues(
     )
 
 
+async def _close_barcode(uow: TenantUnitOfWork, listing: Any, merged: Sequence[ErrorItem]) -> None:
+    """A read names no barcode field, so the scope of its fields never closes a refusal of the
+    barcode: it is over once the item is read without it. The warning about a barcode Kuinn did
+    not send is no such refusal and stays (`publish_outcome`)."""
+    source = adapter_source(listing.marketplace)
+    still = {dedupe_key(source, e) for e in merged}
+    for row in await uow.listing_issues.open_errors(listing.id, [source], channel="live"):
+        if fact_key(row.field_path) == "identifier" and row.dedupe_key not in still:
+            await uow.listing_issues.close_open(row.id, resolution_for("status_sync"))
+
+
 def _shows_no_error(reads: Sequence[ItemRead]) -> bool:
     """Every SKU was found and none carries an ERROR issue (an unknown SKU, or no read at all,
     proves nothing)."""
@@ -251,6 +263,12 @@ async def _missing_for(
     return {sku: GONE_AFTER if at is None else now - at for sku, at in since.items()}
 
 
+async def _waits_for_answer(uow: TenantUnitOfWork, listing: Any) -> bool:
+    if (listing.status, listing.status_reason) != ("failed", "publish_failed"):
+        return False
+    return await unanswered(uow, listing) is not None
+
+
 async def apply_sync(
     uow: TenantUnitOfWork, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Sequence[ItemRead]
 ) -> SyncDecision | None:
@@ -261,6 +279,10 @@ async def apply_sync(
         or listing.paused_at
         or listing.archived_at
     ):
+        return None
+    if await _waits_for_answer(uow, listing):
+        # a first send with no answer: this read only asks whether the marketplace has it
+        await after_look(uow, job_id, listing, found=all(r.state is not None for r in reads))
         return None
     published = listing.status == "published"  # read before any move (CP-D16)
     rows = {r.seller_sku: r for r in await uow.listing_items.for_listing(listing.id)}
@@ -314,9 +336,20 @@ async def apply_sync(
     await _settle(uow, listing, decision, merged)
     # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
     found = all(r.state is not None for r in reads)
+    refused_send = open_row if decision.submission_to == "rejected" else None
     await _sync_read_issues(
-        uow, job_id, listing, merged, item_ids, scope, close=published and found
+        uow,
+        # the errors that refuse a send are that send's, as if its own answer had carried them: a
+        # task behind one of them, closed by a person, then lets the same version go out again
+        job_id if refused_send is None else refused_send.job_id,
+        listing,
+        merged,
+        item_ids,
+        scope,
+        close=published and found,
     )
+    if published and found:
+        await _close_barcode(uow, listing, merged)
     # a scan reads the marketplace live, so its C02 row can be older than this sync's rows
     await close_marketplace_row(
         uow,
@@ -437,7 +470,7 @@ async def apply_watch(
 
 async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     """The `listing_status_sync` terminal hook: a failed or dead-lettered sync counts its poll
-    (DATABASE.md:770) and reschedules, or exhausts the schedule; `outcome` is never read."""
+    (DATABASE.md:770) and reschedules; `outcome` is never read."""
     del outcome
     if job.status not in ENDED or job.listing_id is None:
         return
@@ -449,6 +482,9 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
         if v2_feature_on("LISTING_HEALTH_ENABLED", job.tenant_id, get_settings()):
             await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
         return
+    if await _waits_for_answer(uow, listing):  # the look failed: it counts, the next one is due
+        await after_look(uow, job.id, listing, found=False)
+        return
     if listing.status != "published":
         return
     if waits_for_second_look(listing, await uow.listing_items.for_listing(listing.id)):
@@ -458,33 +494,12 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
     if listing.marketplace_state in ("live", "partially_live"):
         await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
         return
-    if listing.marketplace_state == "inactive":
-        # SI9 B3 (CP-D9): published + inactive is the not-buyable state: count up to the 9th
-        # poll, then daily; never exhausted
-        if listing.sync_poll_count < MAX_POLLS:
-            count = listing.sync_poll_count + 1
-            await uow.listings.set_columns(
-                listing.id,
-                sync_poll_count=count,
-                next_sync_at=DbNow(spread(next_slot(count) or DAILY)),
-            )
-        else:
-            await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
-        return
-    count = listing.sync_poll_count + 1
-    gap = next_slot(count)
-    if gap is not None:
-        await uow.listings.set_columns(listing.id, sync_poll_count=count, next_sync_at=DbNow(gap))
-        return
-    decision = SyncDecision(submission_to="error")
-    await _settle(uow, listing, decision)
-    await ListingRepository(session, job.tenant_id).move(
-        listing,
-        to="blocked",
-        event="sync_exhausted",
-        reason="marketplace_action_required",
-        actor=JobActor(job.id),
-        columns={"sync_poll_count": count, "next_sync_at": None},
+    # not for sale (SI9 B3, CP-D9) or not confirmed yet: count up to the 9th poll, then daily
+    count = min(listing.sync_poll_count + 1, MAX_POLLS)
+    await uow.listings.set_columns(
+        listing.id,
+        sync_poll_count=count,
+        next_sync_at=DbNow(spread(next_slot(count) or DAILY)),
     )
 
 

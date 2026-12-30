@@ -48,8 +48,9 @@ jobs:
     # the full suite took 39.1 min on the runner at S19 (KNOWN-ISSUES §E); it runs as three
     # required jobs over disjoint shards (tests/support/shard.py), each under pytest-xdist (auto,
     # at most 4 workers): this one is shard 1 with the migration round trip, api-tests-integration
-    # is shard 2 and api-tests-integration-2 is shard 3. Each aims at ~40 min; 75 is the cap.
-    timeout-minutes: 75
+    # is shard 2 and api-tests-integration-2 is shard 3. Each aims at ~40 min; 120 leaves room for
+    # a slow runner.
+    timeout-minutes: 120
     env:
       APP_ENV: local
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/mos_test
@@ -91,7 +92,7 @@ jobs:
     permissions:
       contents: read
     # shard 2 of the api suite (S26; see api-tests): a share of the database suites.
-    timeout-minutes: 75
+    timeout-minutes: 120
     env:
       APP_ENV: local
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/mos_test
@@ -133,7 +134,7 @@ jobs:
     permissions:
       contents: read
     # shard 3 of the api suite (see api-tests): the database suites shards 1 and 2 do not run.
-    timeout-minutes: 75
+    timeout-minutes: 120
     env:
       APP_ENV: local
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/mos_test

@@ -13,6 +13,10 @@ from mkos_schemas.codes import ErrorCode
 from .conftest import LOCAL_HOSTS
 from .publish_support import PubWorld, approved, pub, publish_and_run, run_job
 
+UNCONFIRMED = (
+    'Amazon has not confirmed this yet. Kuinn checks once a day. Press "Check status now" to look '
+    "sooner."
+)
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["pub"]
 
@@ -102,35 +106,56 @@ async def test_status_sync_live(api: httpx.AsyncClient, pub: PubWorld) -> None:
     assert sub["outcome"] == "live"
 
 
-async def test_status_sync_processing_counts_then_exhausts(
+async def test_status_sync_processing_counts_then_waits_daily(
     api: httpx.AsyncClient, pub: PubWorld
 ) -> None:
-    """The 9th counted poll with no terminal state: `sync_exhausted` + the submission `error
-    MARKETPLACE_UNCONFIRMED` + no next slot; then one publish makes exactly one attempt."""
+    """The 9th counted poll with no terminal state: still `published`, the send still `accepted`,
+    one read a day, and the step says so. "Check status" works, nothing is sent again, and a
+    later read makes it live."""
     made = await approved(pub)
     await publish_and_run(api, pub, made)
     pub.fake.read_states[_sku(pub, made.listing_id)] = "processing"
+    headers = pub.world.headers("owner@acme.test")
+    step = f"/api/v1/listings/{made.listing_id}/resolution"
     before = pub.listing(made.listing_id)["last_event_at"]
     await _sync(pub, made.listing_id)
     row = pub.listing(made.listing_id)
     assert (row["sync_poll_count"], row["last_event_at"]) == (1, before)  # write economy
-    pub.conn.execute("UPDATE listings SET sync_poll_count = 8 WHERE id = %s", [made.listing_id])
-    await _sync(pub, made.listing_id)
-    row = pub.listing(made.listing_id)
-    assert (row["status"], row["status_reason"], row["last_event"], row["next_sync_at"]) == (
-        "blocked",
-        "marketplace_action_required",
-        "sync_exhausted",
-        None,
-    )
-    (sub,) = pub.submissions(made.listing_id)
-    assert (sub["outcome"], sub["error_code"]) == ("error", "MARKETPLACE_UNCONFIRMED")
+    assert (await api.get(step, headers=headers)).json()["next_step"]["text"] == ""
     calls = len(pub.fake.calls)
-    await publish_and_run(api, pub, made)
-    subs = pub.submissions(made.listing_id)
-    assert [(s["attempt"], s["outcome"]) for s in subs] == [(1, "error"), (2, "accepted")]
-    assert subs[1]["retry_justification"] == "retryable_condition"
-    assert len(pub.fake.calls) == calls + 1
+    pub.conn.execute("UPDATE listings SET sync_poll_count = 8 WHERE id = %s", [made.listing_id])
+    for _ in range(2):  # the ninth, and the day after
+        await _sync(pub, made.listing_id)
+        row = pub.listing(made.listing_id)
+        assert (row["status"], row["status_reason"], row["marketplace_state"]) == (
+            "published",
+            None,
+            "processing",
+        )
+        assert (row["sync_poll_count"], row["last_event_at"]) == (9, before)
+        hours = pub.scalar(
+            "SELECT extract(epoch FROM next_sync_at - now()) / 3600 FROM listings WHERE id = %s",
+            [made.listing_id],
+        )
+        assert 23.9 < float(hours) < 25.1
+        told = (await api.get(step, headers=headers)).json()["next_step"]
+        assert (told["kind"], told["text"]) == ("none", UNCONFIRMED)
+    (sub,) = pub.submissions(made.listing_id)
+    assert (sub["outcome"], sub["error_code"]) == ("accepted", None)
+
+    pressed = await api.post(
+        f"/api/v1/listings/{made.listing_id}/refresh-status",
+        headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert pressed.status_code == 202, pressed.text
+    pub.fake.read_states[_sku(pub, made.listing_id)] = "live"
+    await run_job(uuid.UUID(pressed.json()["job_id"]))
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "live")
+    (sub,) = pub.submissions(made.listing_id)
+    assert sub["outcome"] == "live"
+    assert len(pub.fake.calls) == calls  # only reads
+    assert (await api.get(step, headers=headers)).json()["next_step"]["text"] == ""
 
 
 async def test_status_sync_rejected_failed(api: httpx.AsyncClient, pub: PubWorld) -> None:
@@ -329,3 +354,41 @@ async def test_status_sync_dead_letter_counts(api: httpx.AsyncClient, pub: PubWo
     assert pub.job(job)["status"] == "dead_letter"
     row = pub.listing(made.listing_id)
     assert row["sync_poll_count"] == 1 and row["next_sync_at"] is not None
+
+
+@pytest.mark.parametrize("polls", [8, 9])
+async def test_status_sync_dead_letter_at_nine_is_tried_the_next_day(
+    api: httpx.AsyncClient, pub: PubWorld, polls: int
+) -> None:
+    from app.adapters.base import MarketplaceUnavailable
+    from mkos_schemas.errors import ErrorReport
+
+    made = await approved(pub)
+    await publish_and_run(api, pub, made)
+    pub.conn.execute(
+        "UPDATE listings SET sync_poll_count = %s WHERE id = %s", [polls, made.listing_id]
+    )
+
+    async def down(*a: Any, **k: Any) -> Any:
+        raise MarketplaceUnavailable(ErrorReport(status="failed"))
+
+    pub.fake.get_listing = down
+    from app.workers.periodic import schedule_status_sync
+
+    _due(pub, made.listing_id)
+    await schedule_status_sync()
+    job = pub.scalar(
+        "SELECT id FROM job_runs WHERE listing_id = %s AND kind = 'listing_status_sync'",
+        [made.listing_id],
+    )
+    for _ in range(3):
+        try:
+            await run_job(job)
+        except Exception as exc:
+            assert type(exc).__name__ == "RetryLater"
+    assert pub.job(job)["status"] == "dead_letter"
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["status_reason"], row["sync_poll_count"]) == ("published", None, 9)
+    assert row["next_sync_at"] is not None
+    (sub,) = pub.submissions(made.listing_id)
+    assert sub["outcome"] == "accepted"

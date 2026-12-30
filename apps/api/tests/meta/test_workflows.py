@@ -37,8 +37,9 @@ REQUIRED_CHECKS = {job for jobs in PR_FILES.values() for job in jobs}
 API_TEST_JOBS = ("api-tests", "api-tests-integration", "api-tests-integration-2")
 TIMEOUTS = {"ci-api.yml": 15, "contracts.yml": 10, "ci-meta.yml": 5, PUSH_FILE: 5, PUBLISH_FILE: 10}
 # Per-job exceptions: the api suite with coverage outgrew 15 min on the runner (S13b); since S26
-# it runs in shards. Two of them reached the 75 min cap, so there are three, each about 40 min.
-JOB_TIMEOUTS = {("ci-api.yml", job): 75 for job in API_TEST_JOBS}
+# it runs in shards. There are three, each about 40 min on a fast runner and up to 1.7 times that
+# on a slow one.
+JOB_TIMEOUTS = {("ci-api.yml", job): 120 for job in API_TEST_JOBS}
 ENV_JOBS = {
     "api-lint": "mos_test",
     "api-typecheck": "mos_test",

@@ -1098,6 +1098,10 @@ sequenceDiagram
 How to read it: the worker writes a `pending` submission **before** it calls the marketplace, so a
 crash never sends twice. A pending row is resolved by reading the marketplace first.
 
+A first send that ends with no answer is looked for by itself, 5 and 15 minutes later, by two status
+reads. If a read finds every SKU, a publish job with `trigger = "read"` settles the send as
+`accepted`; that job only reads. If neither read finds it, the listing stays `failed` for a person.
+
 Outcomes of one attempt (`apps/api/app/services/publish_ledger.py`):
 
 | Marketplace answer | Submission | Listing | Job |
@@ -1184,7 +1188,7 @@ sequenceDiagram
     else inactive, or removed at the second look
         W->>DB: blocked with marketplace_action_required
     else still processing
-        W->>DB: next counted poll, and the 9th still waiting is event sync_exhausted, blocked/marketplace_action_required
+        W->>DB: next counted poll, and after the 9th one read a day, still published
     end
 ```
 
@@ -1217,7 +1221,7 @@ stateDiagram-v2
     pending --> error : auth, permission, throttle or not applied
     accepted --> live : status sync sees every SKU live
     accepted --> rejected : status sync sees a rejection
-    accepted --> error : status sync sees inactive or removed, or sync exhausted
+    accepted --> error : status sync sees inactive or removed
     accepted --> superseded : a newer version's attempt 1 replaces it
     partially_accepted --> [*]
     rejected --> [*]
@@ -1497,7 +1501,6 @@ stateDiagram-v2
     publishing --> blocked : marketplace_action_required (job)
     published --> failed : marketplace_rejected (status sync)
     published --> blocked : marketplace_action_required (status sync)
-    published --> blocked : sync_exhausted (status sync)
 ```
 
 How to read it: only an approved current version can enter `publishing`, and the database's
@@ -1543,10 +1546,10 @@ publish gate checks it again. `retry_publish` needs reason `publish_failed`, `pu
 | publishing | blocked | `submission_attempts_exhausted` | worker | `listing_publish` job |
 | publishing, published | blocked | `marketplace_action_required` | worker | publish job or status sync |
 | published | failed | `marketplace_rejected` | worker | `listing_status_sync` job |
-| published | blocked | `sync_exhausted` | worker | `listing_status_sync` job (9th poll still waiting; reason `marketplace_action_required`) |
+| published | blocked | `sync_exhausted` | worker | **No code path now** (a listing still waiting after the 9th poll stays published and is read once a day) |
 | validated, needs_review, approved, failed, published, blocked, generating | blocked | `human_task_opened` | any | **Reserved: no v1 code path** |
 | blocked | generating, validated, needs_review | `task_answered` | user | **Reserved: no v1 code path** |
-| failed | publishing | `auto_resubmit` | worker | **Reserved: no v1 code path** |
+| failed | publishing | `auto_resubmit` | worker | the resolution engine's resend, or the publish job that only reads after a first send with no answer |
 
 Seven more events change no status: `create`, `sync`, `refresh_requested`, `pause`, `unpause`,
 `archive`, `unarchive`. v1 has no endpoint to pause or archive a listing, so `LISTING_PAUSED` and

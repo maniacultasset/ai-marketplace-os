@@ -53,6 +53,7 @@ from app.services.resolution.plan import (
     cause_of,
     label,
 )
+from app.services.status_sync import MAX_POLLS, WAITING
 
 MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
@@ -91,6 +92,14 @@ SELLER_ACTION_TEXT: Final[Mapping[str, str]] = {
     "edit_content": "This text does not pass the marketplace's rules, for example a title that "
     "is too long. Edit the listing to fix it, then save a new version.",
 }
+BARCODE_KEPT_TEXT: Final = (
+    "Amazon does not accept the barcode of this product, and Kuinn cannot send another one because "
+    "Amazon already has the listing. Change the barcode in Seller Central."
+)
+BARCODE_STOPPED_TEXT: Final = (
+    f"{BARCODE_KEPT_TEXT} Then edit the text and save it as a new version, so it can be sent again."
+)
+"""For a stopped listing: no read sees the change, and the refused version has no task to close."""
 APPROVED_BEFORE_TEXT: Final = (
     "This version was approved before, so it cannot be approved again. Edit the text and save it "
     "as a new version."
@@ -387,6 +396,11 @@ class ReadFacts:
     before the send): no version is approved twice, so only a new one goes on."""
     partly_sent: bool = False
     """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
+    barcode_kept: bool = False
+    """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
+    unconfirmed_by: str | None = None
+    """The marketplace's name, when a published listing had every counted read and the marketplace
+    has not said yet that it is there or that it is refused."""
     only_skipped: bool = False
     """Every closed question behind the open ERROR rows was skipped: no answer to use."""
 
@@ -433,6 +447,14 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
                 "kind": "none",
                 "text": f"Kuinn's fix for {fields} goes out with the next update.",
             }
+        if f.unconfirmed_by is not None:
+            return {
+                "kind": "none",
+                "text": f"{f.unconfirmed_by} has not confirmed this yet. Kuinn checks once a day. "
+                'Press "Check status now" to look sooner.',
+            }
+        if f.barcode_kept:
+            return {"kind": "none", "text": BARCODE_KEPT_TEXT}
         return {"kind": "none"}
     if state == "fixing":
         return {"kind": "wait", "text": "Kuinn is preparing a fix for the listing."}
@@ -462,6 +484,8 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             "text": "This needs a step outside Kuinn first. The task says what to do.",
         }
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
+        if f.seller_action == "edit_identifier" and f.barcode_kept:
+            return {"kind": f.seller_action, "text": BARCODE_STOPPED_TEXT}
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
         if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
@@ -707,16 +731,28 @@ async def _asked_action(
     lanes: Mapping[uuid.UUID, tuple[Lane, Cause]],
     latest: Any,
 ) -> str | None:
-    """`seller_action`, less a barcode the current version corrects and that is not sent yet."""
+    """`seller_action`, less a barcode the current version corrects and that is not sent yet, or
+    one no version carries any more (`_barcode_kept`): a new version is then what goes on."""
     action = seller_action(rows, lanes)
     if action != "edit_identifier" or (
         latest is not None and latest.listing_version_id == listing.current_version_id
     ):
         return action
     version = await uow.listing_versions.current(listing)
-    if version is None or "facts.identifier" not in (version.changed_paths or ()):
+    if version is None or not (
+        "facts.identifier" in (version.changed_paths or ())
+        or await _barcode_kept(uow, listing, rows)
+    ):
         return action
     return seller_action([r for r in rows if ACTION_OF.get(r.error_code) != action], lanes)
+
+
+async def _barcode_kept(uow: TenantUnitOfWork, listing: Any, rows: Sequence[Any]) -> bool:
+    from app.services.listing_edit import about_barcode, keeps_its_barcode
+
+    if not any(r.source in ADAPTER_SOURCES and about_barcode(r) for r in rows):
+        return False
+    return await keeps_its_barcode(uow, listing)
 
 
 async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
@@ -804,6 +840,14 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and latest is not None
             and not report_retryable(latest.error_report_json)
             and await part_of_family_refused(uow, listing)
+        ),
+        barcode_kept=await _barcode_kept(uow, listing, open_errors),
+        unconfirmed_by=(
+            listing.marketplace.capitalize()
+            if listing.status == "published"
+            and listing.marketplace_state in WAITING
+            and listing.sync_poll_count >= MAX_POLLS
+            else None
         ),
         only_skipped=bool(closed_asks) and not any(closed_asks),
     )

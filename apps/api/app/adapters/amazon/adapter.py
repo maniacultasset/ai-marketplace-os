@@ -35,8 +35,8 @@ invariants 1, 4, 8, 9, 10; S20 T11, T12).
 - `preview_remote` (SI11): Amazon's dry run of what a create would send (`put_preview`, one per
   item, parent first), with no images (CP-D23: the caller passes no `image_refs`, and an issue on
   an image attribute is dropped). A local ERROR or an unmapped category sends nothing (`failed`).
-  VALID everywhere -> `clean`; INVALID -> `issues`, mapped and scrubbed as a write's issues; a
-  reply with no status, an unreadable body or any other status -> `failed` with `applied` True
+  VALID everywhere -> `clean`, and so is an item that is INVALID for the photo alone; any other
+  INVALID -> `issues`, mapped and scrubbed as a write's issues; a reply with no status, an unreadable body or any other status -> `failed` with `applied` True
   and one ERROR log `preview.applied` (Amazon may have stored it; the caller opens the account
   breaker). A transport failure propagates (the job's retry). Nothing of the reply is kept.
 """
@@ -92,6 +92,7 @@ from app.adapters.amazon.market import (
     parse_keyword_results,
 )
 from app.adapters.amazon.precheck import PrecheckResult
+from app.adapters.amazon.sent import COUNTRY
 from app.adapters.amazon.snapshot import judged, judged_severity, normalise_item
 from app.adapters.base import (
     MARKET_ACCESS_PENDING,
@@ -141,6 +142,7 @@ PRODUCT_TYPE_READ: Final = re.compile(r"[A-Z0-9_]{1,64}", re.ASCII)
 
 NO_LISTING_ID: Final = UUID(int=0)
 PREVIEW_VERDICTS: Final = frozenset({"VALID", "INVALID"})
+TAKEN: Final = frozenset({c.ACCEPTED, "VALID"})
 IMAGE_ATTRIBUTES: Final = frozenset({c.MAIN_IMAGE, *c.OTHER_IMAGES})
 MAX_PERFORMANCE_DAYS: Final = 366
 _ORDER: Final = {"failed": 0, "succeeded": 1, "skipped": 2}
@@ -248,6 +250,7 @@ class AmazonAdapter(MarketplaceAdapter):
         index = issue_index(item)
         parties = party_secrets(item)
         found: list[ErrorItem] = []
+        unexplained = False
         per_sku: dict[str, str] = {}
         scope: set[str] = set()
         for position, one in enumerate(mapped):
@@ -284,8 +287,11 @@ class AmazonAdapter(MarketplaceAdapter):
             failed, _, loose = self._issue_items(
                 kept, one, index, paths, dict.fromkeys(paths), secrets
             )
-            found += [failed[p] for p in sorted(failed)] + loose
-        status: RemoteStatus = "issues" if found or "INVALID" in per_sku.values() else "clean"
+            mine = [failed[p] for p in sorted(failed)] + loose
+            found += mine
+            if verdict.upper() == "INVALID" and not mine and not _photo_refused(body):
+                unexplained = True
+        status: RemoteStatus = "issues" if found or unexplained else "clean"
         if status == "issues" and not found:
             found.append(
                 error(
@@ -323,9 +329,12 @@ class AmazonAdapter(MarketplaceAdapter):
         secrets: Sequence[str] = (),
     ) -> tuple[dict[str, ErrorItem], dict[str, ErrorItem], list[ErrorItem]]:
         """(failed path -> error, warned path -> warning, item-level errors). `secrets` (SI2:
-        the manufacturer strings, `party_secrets`) are scrubbed from every issue text."""
+        the manufacturer strings, `party_secrets`) are scrubbed from every issue text. In a reply
+        Amazon took (ACCEPTED, or VALID of a dry run) an issue is judged as in a read (`judged`);
+        in any other every ERROR is a reason of the refusal, exempt or not."""
         body = _write_reply(response)
         issues = body.get("issues") or body.get("errors") or []
+        taken = response.status == 200 and str(body.get("status", "")).upper() in TAKEN
         in_scope = set(scope)
         failed: dict[str, ErrorItem] = {}
         warned: dict[str, ErrorItem] = {}
@@ -333,6 +342,8 @@ class AmazonAdapter(MarketplaceAdapter):
         for issue in issues if isinstance(issues, list) else []:
             if not isinstance(issue, dict):
                 continue
+            if taken:
+                issue = judged(issue)
             severity = str(issue.get("severity", "ERROR")).upper()
             if severity == "INFO":
                 continue
@@ -856,7 +867,11 @@ class AmazonAdapter(MarketplaceAdapter):
                 RawIssue(
                     code=issue.get("code"),
                     message=issue.get("message") or "",
-                    severity=judged_severity(issue.get("severity"), issue.get("exemption")),
+                    severity=judged_severity(
+                        issue.get("severity"),
+                        issue.get("enforcement_actions") or (),
+                        issue.get("exemption"),
+                    ),
                     categories=tuple(issue.get("categories") or ()),
                     field=paths[0] if paths else None,
                 )
@@ -889,15 +904,18 @@ class AmazonAdapter(MarketplaceAdapter):
         return await self._client.create_report(c.MERCHANT_LISTINGS_REPORT)
 
     async def catalog_export_status(self, export_id: str) -> ExportStatus:
-        """IN_QUEUE and IN_PROGRESS are pending, DONE is done (with its document), FATAL and
-        CANCELLED are failed."""
+        """IN_QUEUE and IN_PROGRESS are pending, DONE is done (with its document), FATAL is
+        failed. CANCELLED is no failure: Amazon had no data to report, or the report was cancelled,
+        and it does not say which (Troubleshoot Reports API errors)."""
         found = await self._client.get_report(export_id)
         if found.processing_status == "DONE":
             if found.document_id is None:
                 raise _unavailable("Amazon finished the report without a document.")
             return ExportStatus(state="done", document_id=found.document_id)
-        if found.processing_status in ("FATAL", "CANCELLED"):
+        if found.processing_status == "FATAL":
             return ExportStatus(state="failed")
+        if found.processing_status == "CANCELLED":
+            return ExportStatus(state="cancelled")
         return ExportStatus(state="pending")
 
     async def read_catalog_export(self, document_id: str) -> CatalogExport:
@@ -1177,15 +1195,36 @@ def _read_product_type(summary: Mapping[str, Any]) -> str | None:
     return value if isinstance(value, str) and PRODUCT_TYPE_READ.fullmatch(value) else None
 
 
-def _without_images(response: SpApiResponse, body: Mapping[str, Any]) -> SpApiResponse:
-    """The preview reply with every issue on an image attribute removed (CP-D23: a preview sends
-    no image, so Amazon's "missing image" is the gap the preview made itself)."""
+def _on_image(issue: Any) -> bool:
+    """An issue on an image attribute, or one with no attribute whose only group is a missing
+    image."""
+    if not isinstance(issue, dict):
+        return False
+    names = set(_names(issue.get("attributeNames")))
+    return bool(names & IMAGE_ATTRIBUTES) or (
+        not names and set(_names(issue.get("categories"))) == {"MISSING_IMAGE"}
+    )
+
+
+def _photo_refused(body: Mapping[str, Any]) -> bool:
+    """The reply has an ERROR on an image, and each one is on an image alone: the photo a dry run
+    leaves out itself. An issue with no severity is an ERROR, as in `_issue_items`."""
     issues = body.get("issues") or body.get("errors") or []
-    kept = [
+    errors = [
         i
         for i in (issues if isinstance(issues, list) else [])
-        if not (isinstance(i, dict) and set(_names(i.get("attributeNames"))) & IMAGE_ATTRIBUTES)
+        if _on_image(i) and str(i.get("severity", "ERROR")).upper() not in ("WARNING", "INFO")
     ]
+    return bool(errors) and all(
+        set(_names(i.get("attributeNames"))) <= IMAGE_ATTRIBUTES for i in errors
+    )
+
+
+def _without_images(response: SpApiResponse, body: Mapping[str, Any]) -> SpApiResponse:
+    """The preview reply with every issue on an image removed (CP-D23: a preview sends no image,
+    so Amazon's "missing image" is the gap the preview made itself)."""
+    issues = body.get("issues") or body.get("errors") or []
+    kept = [i for i in (issues if isinstance(issues, list) else []) if not _on_image(i)]
     return SpApiResponse(
         status=response.status,
         json={**body, "issues": kept, "errors": None},
@@ -1250,8 +1289,9 @@ def _read_index(attributes: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
     a child's read drops the image rows: an image issue fails `listing` and no image path reads
     as succeeded, never a wrong `images[k]` (SI8 fix round 1, R1-1). A child whose theme has no
     COLOR axis (e.g. `SIZE`) sends every image in version order, so it keeps the image rows; a
-    child with no readable theme drops them."""
-    index = reverse_index(None)
+    child with no readable theme drops them. The country of origin has one attribute in every
+    product type; the other attributes only a template maps stay on `listing`."""
+    index = {**reverse_index(None), COUNTRY: ("facts.country_of_origin",)}
     if not _is_child(attributes) or not _theme_has_colour(attributes):
         return index
     return {name: paths for name, paths in index.items() if name not in IMAGE_NAMES}
