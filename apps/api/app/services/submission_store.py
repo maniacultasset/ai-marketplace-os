@@ -15,11 +15,13 @@
   its slot name, never a link), left out when it could not be recorded.
   `not_there` names the SKUs a read just before the send did not find on the marketplace, left out
   when there are none: with no answer to the send, an item found later is Kuinn's only then.
+  `steps` and `whole` are there only for a family sent one item at a time (`adapters.family`):
+  the send keeps a mark and the answer of each item, and `whole` names the items that go whole.
 - `write_snapshot` / `write_raw`: one object each under the tenant prefix of the submissions
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
   `raw_response_sha256`.
-- `read_sent`, `read_not_there`: these parts of a stored snapshot.
+- `read_sent`, `read_not_there`, `read_family`: these parts of a stored snapshot.
 - `BufferedSink`: the adapter's `RawResponseSink`, buffering in memory until the call returns.
 """
 
@@ -30,7 +32,7 @@ import json
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 from app.adapters.base import AdapterListing, SellerFacts, composition_text
 from app.adapters.storage import (
@@ -44,6 +46,8 @@ SNAPSHOT_TYPE: Final = "application/json"
 RAW_TYPE: Final = "application/x-ndjson"
 RAW_BODY_MAX: Final = 256 * 1024
 SNAPSHOT_READ_MAX: Final = 16 * 1024 * 1024
+STEPS: Final = 1
+"""The form of a family's plan in the snapshot."""
 
 
 def snapshot_key(tenant_id: uuid.UUID, submission_id: uuid.UUID) -> str:
@@ -101,6 +105,7 @@ def snapshot_bytes(
     image_tags: Mapping[uuid.UUID, str],
     sent: Mapping[str, Any] | None = None,
     not_there: Collection[str] = (),
+    whole: Collection[str] | None = None,
 ) -> bytes:
     listing = item.listing.model_dump(mode="json")
     body: dict[str, Any] = {
@@ -148,6 +153,8 @@ def snapshot_bytes(
         body["sent"] = sent
     if not_there:
         body["not_there"] = sorted(not_there)
+    if whole is not None:  # left out for every other send, so its sha256 and its key stay
+        body["steps"], body["whole"] = STEPS, sorted(whole)
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
@@ -159,12 +166,53 @@ async def write_snapshot(
     return key, hashlib.sha256(data).digest()
 
 
-async def _read_part(storage: ObjectStorage, key: str, part: str) -> Any:
+async def _read_body(storage: ObjectStorage, key: str) -> dict[str, Any]:
     try:
         body = json.loads(await storage.get(submissions_bucket(), key, max_bytes=SNAPSHOT_READ_MAX))
     except (StorageNotFound, StorageObjectTooLarge, ValueError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+async def _read_part(storage: ObjectStorage, key: str, part: str) -> Any:
+    return (await _read_body(storage, key)).get(part)
+
+
+@dataclass(frozen=True, slots=True)
+class FamilyFile:
+    """The plan of a family's send, as its file keeps it."""
+
+    whole: frozenset[str]
+    paths: Mapping[str, tuple[str, ...]] | None
+    """The asked paths by SKU; None: every item of the listing, every path."""
+    not_there: frozenset[str]
+
+    @property
+    def ours(self) -> frozenset[str]:
+        """The items this send could have made: whole, and not on the marketplace before it."""
+        return self.whole & self.not_there
+
+
+def _strings(value: Any) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+async def read_family(storage: ObjectStorage, key: str) -> FamilyFile | None:
+    """The plan of the family's send at `key`; None when it holds none (any other send, a purged
+    or unreadable file). A store that is down raises."""
+    body = await _read_body(storage, key)
+    whole, paths, noted = body.get("whole"), body.get("field_paths"), body.get("not_there", [])
+    if body.get("steps") != STEPS or not _strings(whole) or not _strings(noted):
         return None
-    return body.get(part) if isinstance(body, dict) else None
+    if paths is not None and not (
+        isinstance(paths, dict) and paths and all(_strings(p) and p for p in paths.values())
+    ):
+        return None
+    return FamilyFile(
+        whole=frozenset(whole),
+        paths=None if paths is None else {sku: tuple(p) for sku, p in paths.items()},
+        not_there=frozenset(noted),
+    )
 
 
 async def read_not_there(storage: ObjectStorage, key: str) -> frozenset[str]:

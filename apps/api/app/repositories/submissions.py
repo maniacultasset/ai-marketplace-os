@@ -7,11 +7,15 @@
   `resolve` (only a `pending` row, and only the given job's when `job_id` is passed), the sync's
   `accepted → …` move (`settle_accepted`), `supersede_open_accepted` (a newer version's attempt 1),
   `count_for_version`, `latest`, `sends_of` (every send of some listings, for the comparison with
-  the marketplace), `accepted_skus` and `unanswered_creates` (whose item a SKU on the marketplace
-  is) and the keyset `page` (newest first by `(created_at, id)`).
+  the marketplace), `accepted_skus`, `unanswered_creates` and, for a family's send,
+  `unanswered_items` (whose item a SKU on the marketplace is) and the keyset `page` (newest first
+  by `(created_at, id)`).
 - `PublishFieldResultRepository`: append-only field verdicts and the retry payload of DATABASE.md
   :887: `DISTINCT ON (listing_item_id, field)` newest first over the approved version's rows,
   **then** filtered to `failed` (filtering first would resend a field that later succeeded).
+  A family's send also keeps one **mark** per item here (`MARK`), saved before the item is written.
+  It is Kuinn's own note and no field: every read of verdicts starts from `_verdicts`, which leaves
+  it out, and only `item_answers` and `unanswered_items` tell of it.
 - `ListingItemRepository`: the items upserted with the pending row (`first_submitted_at` set once),
   per-item state writes and reads by listing.
 """
@@ -44,6 +48,12 @@ TERMINAL_OUTCOMES: Final = frozenset(
 )
 
 
+MARK: Final = "request"
+"""The `field` of a mark: a legal path that no marketplace answer names. The table's unique key
+(send, item, field) gives it once, so one run writes the item."""
+ANSWERS_AT_ONCE: Final = 2000
+"""Rows of one insert: a statement takes a limited number of values, and a family has many rows."""
+
 _log = get_logger(__name__)
 
 
@@ -58,6 +68,15 @@ class SendRow:
     outcome: str
     payload_key: str
     responded_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class UnansweredItem:
+    """An item that went out with no answer: its SKU, the file of its send, seconds since then."""
+
+    seller_sku: str
+    payload_key: str
+    age_s: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +341,60 @@ class ListingSubmissionRepository(TenantScopedRepository[ListingSubmission]):
         )
         return builtins.list((await self.db.execute(stmt)).scalars())
 
+    async def unanswered_items(self, listing_id: uuid.UUID) -> builtins.list[UnansweredItem]:
+        """The items of the listing's family sends, of any outcome, that went out and never got an
+        answer: a mark, and no other row than the ones that closed the send without one."""
+        s, r, item = ListingSubmission, PublishFieldResult, ListingItem
+        marks = (
+            select(
+                r.submission_id,
+                r.listing_item_id,
+                item.seller_sku,
+                s.payload_storage_key,
+                func.extract("epoch", func.now() - r.created_at),
+            )
+            .join(s, and_(s.id == r.submission_id, s.tenant_id == r.tenant_id))
+            .join(item, and_(item.id == r.listing_item_id, item.tenant_id == r.tenant_id))
+            .where(
+                self._criterion_for(r),
+                self._criterion_for(s),
+                self._criterion_for(item),
+                s.listing_id == listing_id,
+                r.field == MARK,
+            )
+        )
+        found = (await self.db.execute(self._scoped_read(marks))).all()
+        if not found:
+            return []
+        answers = (
+            select(r.submission_id, r.listing_item_id)
+            .where(
+                self._criterion_for(r),
+                r.submission_id.in_({row[0] for row in found}),
+                r.field != MARK,
+                or_(
+                    r.status != "failed",
+                    r.error_json["error_code"].astext != ErrorCode.SUBMISSION_NOT_APPLIED.value,
+                ),
+            )
+            .distinct()
+        )
+        answered = {tuple(row) for row in (await self.db.execute(self._scoped_read(answers))).all()}
+        return [
+            UnansweredItem(sku, key, float(age))
+            for send, item_id, sku, key, age in found
+            if (send, item_id) not in answered
+        ]
+
+    async def lock_open(self, submission_id: uuid.UUID) -> ListingSubmission | None:
+        """The send, its row locked, while it is `pending`: nothing closes it meanwhile."""
+        stmt = (
+            self._select()
+            .where(ListingSubmission.id == submission_id, ListingSubmission.outcome == "pending")
+            .with_for_update()
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def last_for_version(
         self, listing_id: uuid.UUID, version_id: uuid.UUID
     ) -> ListingSubmission | None:
@@ -457,15 +530,25 @@ class NewFieldResult:
     marketplace_code: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ItemAnswer:
+    """What a send has of one item: seconds since its mark (None: never written), its verdicts."""
+
+    mark_age_s: float | None
+    rows: tuple[PublishFieldResult, ...]
+
+
 class PublishFieldResultRepository(TenantScopedRepository[PublishFieldResult]):
     model = PublishFieldResult
 
-    async def insert_many(self, rows: Sequence[NewFieldResult]) -> int:
-        if not rows:
-            return 0
+    def _verdicts(self) -> Any:
+        """Every read of what a marketplace answered: a mark is no answer."""
+        return self._select().where(PublishFieldResult.field != MARK)
+
+    def _insert(self, rows: Sequence[NewFieldResult]) -> Any:
         if self.db.info.get(TENANT_INFO_KEY) != self.tenant_id:
             raise CrossTenantQueryError("publish_field_results write for another tenant")
-        stmt = pg_insert(PublishFieldResult).values(
+        return pg_insert(PublishFieldResult).values(
             [
                 {
                     "tenant_id": self.tenant_id,
@@ -483,8 +566,54 @@ class PublishFieldResultRepository(TenantScopedRepository[PublishFieldResult]):
                 for r in rows
             ]
         )
-        await _run(self.db, stmt)
+
+    async def insert_many(self, rows: Sequence[NewFieldResult]) -> int:
+        if not rows:
+            return 0
+        await _run(self.db, self._insert(rows))
         return len(rows)
+
+    async def add_mark(self, send: ListingSubmission, item_id: uuid.UUID) -> bool:
+        """The mark of one item of `send`, saved before it is written. False: it is there already,
+        so the write is another run's. A transaction that has it open makes this one wait."""
+        mark = NewFieldResult(
+            submission_id=send.id,
+            listing_id=send.listing_id,
+            listing_version_id=send.listing_version_id,
+            listing_item_id=item_id,
+            field=MARK,
+            status="skipped",
+        )
+        stmt = self._insert([mark]).on_conflict_do_nothing(
+            index_elements=["submission_id", "listing_item_id", "field"]
+        )
+        made = await _run(self.db, stmt.returning(PublishFieldResult.id))
+        return made.scalar_one_or_none() is not None
+
+    async def add_answers(self, rows: Sequence[NewFieldResult]) -> None:
+        """The verdicts that are not there yet; one that is stays as it was first told."""
+        for start in range(0, len(rows), ANSWERS_AT_ONCE):
+            stmt = self._insert(rows[start : start + ANSWERS_AT_ONCE]).on_conflict_do_nothing(
+                index_elements=["submission_id", "listing_item_id", "field"]
+            )
+            await _run(self.db, stmt)
+
+    async def item_answers(self, submission_id: uuid.UUID) -> dict[uuid.UUID, ItemAnswer]:
+        """What the send has of each item, by listing item; one never written is absent."""
+        r = PublishFieldResult
+        marks = (
+            self._select()
+            .where(r.submission_id == submission_id, r.field == MARK)
+            .with_only_columns(r.listing_item_id, func.extract("epoch", func.now() - r.created_at))
+        )
+        ages = {row[0]: float(row[1]) for row in (await self.db.execute(marks)).all()}
+        rows: dict[uuid.UUID, builtins.list[PublishFieldResult]] = {}
+        for row in await self.for_submissions([submission_id]):
+            rows.setdefault(row.listing_item_id, []).append(row)
+        return {
+            item_id: ItemAnswer(ages.get(item_id), tuple(rows.get(item_id, ())))
+            for item_id in {*ages, *rows}
+        }
 
     async def retry_payload(
         self, listing_id: uuid.UUID, version_id: uuid.UUID
@@ -493,7 +622,7 @@ class PublishFieldResultRepository(TenantScopedRepository[PublishFieldResult]):
         only the failed ones (DATABASE.md:887)."""
         r = PublishFieldResult
         latest = (
-            self._select()
+            self._verdicts()
             .where(r.listing_id == listing_id, r.listing_version_id == version_id)
             .with_only_columns(r.listing_item_id, r.field, r.status)
             .distinct(r.listing_item_id, r.field)
@@ -517,13 +646,30 @@ class PublishFieldResultRepository(TenantScopedRepository[PublishFieldResult]):
         }
         return {skus[i]: tuple(sorted(paths)) for i, paths in failed.items() if i in skus}
 
+    async def newest_on(self, listing_id: uuid.UUID, field: str) -> dict[str, str]:
+        """{seller_sku: status} of the listing's newest verdict on `field`, over every version; an
+        item that never had one is absent."""
+        r = PublishFieldResult
+        stmt = (
+            self._verdicts()
+            .where(r.listing_id == listing_id, r.field == field)
+            .with_only_columns(r.listing_item_id, r.status)
+            .distinct(r.listing_item_id)
+            .order_by(r.listing_item_id, r.created_at.desc(), r.id.desc())
+        )
+        found = {row[0]: str(row[1]) for row in (await self.db.execute(stmt)).all()}
+        if not found:
+            return {}
+        items = await ListingItemRepository(self.db, self.tenant_id).for_listing(listing_id)
+        return {i.seller_sku: found[i.id] for i in items if i.id in found}
+
     async def for_submissions(
         self, submission_ids: Sequence[uuid.UUID]
     ) -> builtins.list[PublishFieldResult]:
         if not submission_ids:
             return []
         stmt = (
-            self._select()
+            self._verdicts()
             .where(PublishFieldResult.submission_id.in_(list(submission_ids)))
             .order_by(PublishFieldResult.listing_item_id, PublishFieldResult.field)
         )

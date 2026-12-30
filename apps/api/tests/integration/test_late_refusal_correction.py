@@ -34,6 +34,7 @@ from .test_corrected_fact_resend import (
     _writer_jobs,
 )
 from .test_first_refusals import OWN_WORDS, _committed_rows, _sku
+from .test_publish_identifiers import _family
 from .test_question_closes_with_refusal import _asked, _closed
 from .test_status_sync_not_buyable import _sync
 
@@ -276,6 +277,63 @@ async def test_a_step_done_at_amazon_after_a_later_read_lets_the_version_go_out(
     ]
     assert _open_errors(amz, made) == []
     assert await _asked(api, amz) == []
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["one reason", "two reasons"])
+async def test_a_family_refused_size_by_size_goes_out_again_after_its_task(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    """One read shows the refusal of a size while the others wait, the next one that of the
+    others: the task behind it, closed by a person, lets the version go out again."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    sku, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=sku)
+    await publish_and_run(api, amz.pub, made)
+    held = {k[1]: k for k in amz.state.spapi_items}
+    assert set(held) == {sku, *kids}
+    first, *others = sorted(kids)
+
+    def shows(size: str, code: str) -> None:
+        amz.state.spapi_get.pop(size, None)
+        amz.state.spapi_items[held[size]]["issues"] = [
+            {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": []}
+        ]
+
+    for size in others:
+        amz.state.spapi_get[size] = "no_asin"
+    shows(first, "18299")
+    await _sync(amz.pub, made.listing_id)
+    row = amz.pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "processing")
+    for size in others:
+        shows(size, "18299" if same else "4005007")
+    await _sync(amz.pub, made.listing_id)
+    assert amz.pub.listing(made.listing_id)["marketplace_state"] == "rejected"
+
+    before = amz.writes()
+    refused = await publish_one(api, amz.pub, made)
+    assert refused["error"]["error_code"] == "DUPLICATE_SUBMISSION_BLOCKED"
+    task = await _task_of(amz, made, "18299")
+    closed = await api.post(
+        f"/api/v1/tasks/{task}/close",
+        headers={**amz.world.headers(OWNER), "Idempotency-Key": str(uuid.uuid4())},
+        json={"resolution": "done"},
+    )
+    assert closed.status_code == 200, closed.text
+    assert amz.writes() == before
+    await _send(api, amz, made)
+    assert amz.writes() == before + 1 + len(kids)
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
+
+
+async def _task_of(amz: AmzWorld, made: Made, code: str) -> uuid.UUID:
+    ((task,),) = amz.pub.rows(
+        "SELECT DISTINCT human_task_id FROM listing_issues WHERE listing_id = %s "
+        "AND marketplace_code = %s AND status = 'open'",
+        [made.listing_id, code],
+    )
+    assert task is not None
+    return task  # type: ignore[no-any-return]
 
 
 async def test_a_task_that_closes_by_itself_lets_nothing_go_out(

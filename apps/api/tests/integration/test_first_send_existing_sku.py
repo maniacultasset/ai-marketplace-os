@@ -372,7 +372,7 @@ async def test_our_own_item_is_counted_once_and_not_sent_twice(
     assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
-async def test_a_family_that_arrived_in_part_is_sent_again_whole(
+async def test_a_family_that_arrived_in_part_gets_only_the_rest(
     api: httpx.AsyncClient, amz: AmzWorld, wire: Wire
 ) -> None:
     parent, kids = _family(amz.pub)
@@ -383,6 +383,8 @@ async def test_a_family_that_arrived_in_part_is_sent_again_whole(
     assert await _run(job_id) == "ended"
     assert _outcomes(amz, made) == [(1, "create", "accepted", None)]
     assert {sku for _seller, sku in amz.state.spapi_items} == {parent, *kids}
+    puts = [c["path"].rsplit("/", 1)[1] for c in amz.state.calls if c["method"] == "PUT"]
+    assert sorted(puts) == sorted([parent, *kids])  # each once, the first one too
 
 
 async def test_an_open_send_with_no_note_does_not_claim_the_item(
@@ -613,7 +615,7 @@ async def test_a_size_refused_at_first_is_not_taken_from_the_seller_later(
     old: bool,
 ) -> None:
     """One size is refused at the first send. If the seller then makes that SKU, a later send
-    writes nothing; if not, the later send is the same as before this rule."""
+    writes nothing; if not, the later send makes it, beside the changes of the others."""
     parent, kids = _family(amz.pub)
     made = await approved(amz.pub, sku=parent)
     refused = sorted(kids)[1]
@@ -635,8 +637,8 @@ async def test_a_size_refused_at_first_is_not_taken_from_the_seller_later(
         assert amz.writes() == writes
         assert _title(amz, refused) == OLD_TITLE
     else:
-        assert _outcomes(amz, made)[-1][1] == "update"
-        assert amz.writes() > writes
+        assert _outcomes(amz, made)[-1][1:3] == ("patch", "accepted")
+        assert amz.writes() == writes + 5
 
 
 async def _adopted_edit(api: httpx.AsyncClient, amz: AmzWorld, wire: Wire) -> tuple[Made, str, int]:

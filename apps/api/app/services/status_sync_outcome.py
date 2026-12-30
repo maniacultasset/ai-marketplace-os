@@ -32,7 +32,7 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource, JobKind, Severity
 from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 
-from app.adapters.registry import live_url
+from app.adapters.registry import adds_sizes, live_url
 from app.core.config import get_settings
 from app.core.flags import v2_feature_on
 from app.core.logging import get_logger
@@ -336,7 +336,13 @@ async def apply_sync(
     await _settle(uow, listing, decision, merged)
     # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
     found = all(r.state is not None for r in reads)
-    refused_send = open_row if decision.submission_to == "rejected" else None
+    # so are those of a size it refuses while the others of its family still wait (`adds_sizes`):
+    # the send ends only with the last of them, and an open issue keeps the job it was first told by
+    a_size = (
+        len(rows) > 1 and adds_sizes(listing.marketplace) and "rejected" in decision.items.values()
+    )
+    refuses = decision.submission_to == "rejected" or a_size
+    refused_send = open_row if refuses else None
     await _sync_read_issues(
         uow,
         # the errors that refuse a send are that send's, as if its own answer had carried them: a

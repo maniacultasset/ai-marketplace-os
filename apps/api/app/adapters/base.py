@@ -65,7 +65,16 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, Literal, Protocol, get_args, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Final,
+    Literal,
+    Protocol,
+    get_args,
+    runtime_checkable,
+)
 from uuid import UUID
 
 from mkos_schemas.codes import ERROR_CODE_META, ErrorCode
@@ -91,6 +100,9 @@ from app.adapters.snapshots import (
     field_digests,
 )
 from app.core.redaction import REDACTED
+
+if TYPE_CHECKING:
+    from app.adapters.family import Plan, Steps
 
 ItemRole = Literal["standalone", "parent", "child"]
 ITEM_ROLES: Final = frozenset(get_args(ItemRole))
@@ -1087,6 +1099,8 @@ class MarketplaceAdapter(ABC):
     marketplace: Marketplace
     makes_missing: ClassVar[bool] = False
     """`update_listing` of a `whole_item` makes an item the marketplace never had."""
+    one_by_one: ClassVar[bool] = False
+    """A family goes out one item per call, and `send_family` keeps a record of each item."""
 
     @abstractmethod
     async def get_listing(
@@ -1103,6 +1117,10 @@ class MarketplaceAdapter(ABC):
 
     @abstractmethod
     async def publish_listing(self, item: AdapterListing) -> ListingResult: ...
+
+    async def send_family(self, item: AdapterListing, plan: Plan, steps: Steps) -> ListingResult:
+        """The items of `plan`, one call each (`adapters.family`); only where `one_by_one`."""
+        raise NotImplementedError
 
     @abstractmethod
     async def get_performance(

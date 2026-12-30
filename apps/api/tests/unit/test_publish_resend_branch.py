@@ -165,6 +165,7 @@ async def test_the_same_row_carries_the_same_fields(
     prep = _again()
     prep.open_row = _open_row()
     prep.open_row.job_id = CTX.job_run_id
+    prep.source = SimpleNamespace(product=SimpleNamespace(variation_theme=None))  # type: ignore[assignment]
     await publish._resolve_open(CTX, prep, None, BufferedSink(), {})  # type: ignore[arg-type]
     assert called == [("looked", TITLE), (prep.open_row.id, "patch", TITLE)]
 

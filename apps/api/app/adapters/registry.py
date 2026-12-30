@@ -28,15 +28,15 @@ mappings, never a client, a token or a socket (`.importlinter` `pure-mapping-no-
 - `snapshot_schema_items(marketplace, attributes, schema, index)` (v2-3 T8): the product type
   schema errors of a stored snapshot's raw attributes (Amazon: `schema_check.check_item`;
   others: none), so listing health imports no Amazon module.
-- `sent_record(marketplace, item, operation, fields)` (v2 week 2 T60): what one send puts on the
-  marketplace, per SKU, to be kept with the submission (Amazon; others: None, nothing recorded).
+- `sent_record(marketplace, item, operation, fields, whole)` (v2 week 2 T60): what one send puts on
+  the marketplace, per SKU, to be kept with the submission (Amazon; others: None, nothing recorded).
 - `sent_compare(marketplace, sent, content, attributes, offers, full)` (T60): one SKU of that
   record beside a stored read, field by field (Amazon; others: empty).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -81,6 +81,12 @@ def keyword_space(marketplace: Marketplace | str) -> KeywordSpace | None:
 
 def family_has_parent(marketplace: Marketplace | str) -> bool:
     return Marketplace(marketplace) is not Marketplace.FLIPKART
+
+
+def adds_sizes(marketplace: Marketplace | str) -> bool:
+    """Whether a send can make a size of a family that the marketplace never took beside the
+    changes of the others: where a family goes out one item at a time (`one_by_one`)."""
+    return Marketplace(marketplace) is Marketplace.AMAZON
 
 
 def live_url(marketplace: Marketplace | str, external_id: str | None) -> str | None:
@@ -301,13 +307,14 @@ def sent_record(
     *,
     operation: str,
     fields: Mapping[str, Sequence[str]] | None,
+    whole: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """What one send of `item` puts on the marketplace, per seller SKU; None where it is not
-    recorded."""
+    recorded. `whole`: the SKUs that go out as new items beside the changed `fields`."""
     if Marketplace(marketplace) is Marketplace.AMAZON:
         from app.adapters.amazon.sent import sent_record as record
 
-        return record(item, operation=operation, fields=fields)
+        return record(item, operation=operation, fields=fields, whole=whole)
     return None
 
 

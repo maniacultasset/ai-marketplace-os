@@ -569,6 +569,7 @@ async def test_an_ended_jobs_row_is_resolved_even_when_its_failed_paths_miss_the
     row is not resent, so it still becomes SUBMISSION_NOT_APPLIED and the next attempt follows."""
     resolved = _resolve_world(monkeypatch, {SKU: ("facts.mrp",)})
     prep = _prep(("content.title",))
+    prep.source = _source(amazon_item(sku=SKU).listing)
     row = _open_row()
     prep.open_row = row
     out = await publish._resolve_open(CTX, prep, None, BufferedSink(), {})  # type: ignore[arg-type]
