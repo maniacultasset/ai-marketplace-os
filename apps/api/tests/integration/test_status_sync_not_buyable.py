@@ -319,3 +319,71 @@ async def test_field_error_on_a_partly_sent_listing_allows_no_second_send(
     after = pub.listing(made.listing_id)
     for name in ("status", "status_reason", "marketplace_state", "marketplace_state_changed_at"):
         assert after[name] == before[name], name
+
+
+def _amazon_reads(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, sku: str, category: str) -> Any:
+    """The listing read by the real Amazon reader, over the fake SP-API's stored copy of `sku`."""
+    from tests.adapters.amazon_support import SELLER, amazon_adapter, template
+    from tests.support.fake_marketplace import build_fake
+
+    app = build_fake()
+    app.state.fake.spapi_items[(SELLER, sku)] = {
+        "productType": template(category).product_type,
+        "attributes": {"item_name": [{"value": "Kurta"}]},
+        "issues": [],
+    }
+    monkeypatch.setattr(pub.fake, "get_listing", amazon_adapter(app).get_listing)
+    return app.state.fake
+
+
+@pytest.mark.parametrize(
+    ("action", "mode"),
+    [
+        pytest.param(
+            "LISTING_SUPPRESSED",
+            "discoverable",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="an error on the whole listing is a refusal, and a look at a refused "
+                "listing never moves its status",
+            ),
+        ),
+        ("SEARCH_SUPPRESSED", "buyable_only"),
+        (None, "inactive"),
+    ],
+    ids=["stopped", "hidden", "no_offer"],
+)
+async def test_live_then_suppressed_then_restored_is_live_again(
+    api: httpx.AsyncClient,
+    pub: PubWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str | None,
+    mode: str,
+) -> None:
+    """Amazon stops a live listing and later puts it back: Kuinn keeps reading it, and the read
+    that finds it for sale makes it live again, with no refusal left open."""
+    made = await approved(pub)
+    await publish_and_run(api, pub, made)
+    sku = _sku(pub, made.listing_id)
+    amazon = _amazon_reads(pub, monkeypatch, sku, pub.listing(made.listing_id)["category"])
+    amazon.spapi_get[sku] = "buyable"
+    await _sync(pub, made.listing_id)
+    assert pub.listing(made.listing_id)["marketplace_state"] == "live"
+
+    amazon.spapi_get[sku] = mode
+    if action is not None:
+        amazon.spapi_enforcement[sku] = {"action": action}
+    await _sync(pub, made.listing_id)
+
+    amazon.spapi_get[sku] = "buyable"
+    amazon.spapi_enforcement.clear()
+    await _sync(pub, made.listing_id)
+    row = pub.listing(made.listing_id)
+    assert (row["status"], row["marketplace_state"]) == ("published", "live")
+    open_errors = pub.scalar(
+        "SELECT count(*) FROM listing_issues WHERE listing_id = %s AND status = 'open' "
+        "AND severity = 'error'",
+        [made.listing_id],
+    )
+    assert open_errors == 0
