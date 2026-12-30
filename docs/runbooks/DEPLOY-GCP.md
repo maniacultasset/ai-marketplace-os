@@ -294,7 +294,7 @@ runs none:
 | policy `aimos-app staff step opened` | `resolution.tasks_opened` with `staff` in its `new_lanes`: a refusal Kuinn cannot settle by itself, once for each refusal and not again at each read (worker or api; at most one mail an hour) |
 | policy `aimos-app job failed` | `alert.job_dead_lettered`: a job failed for good (a failed publish too, so a refused send can bring two mails) (worker or api; at most one mail an hour) |
 | policy `aimos-app job error rate` | `alert.job_error_rate`: 25 % or more of the jobs of one kind failed (worker or api; at most one mail an hour) |
-| policy `aimos-app marketplace connection failed` | `alert.token_refresh_failed`: a seller account could not be renewed (worker or api; at most one mail an hour) |
+| policy `aimos-app marketplace connection failed` | `alert.token_refresh_failed`: a seller account could not be renewed or read, or the marketplace refused our app (worker or api; at most one mail an hour) |
 | policy `aimos-app ai paused` | `alert.llm_provider_refused`: the AI provider refused the key or the credit (worker or api; at most one mail an hour) |
 | policy `aimos-app ai credit` | `alert.llm_credit`: 50, 80 or 95 % of the AI credit is used (worker or api; at most one mail an hour) |
 | policy `aimos-app ai budget` | `alert.llm_budget`: the AI spend of a brand, or in total, at 80 % or 100 % of its daily cap (worker or api; at most one mail an hour) |

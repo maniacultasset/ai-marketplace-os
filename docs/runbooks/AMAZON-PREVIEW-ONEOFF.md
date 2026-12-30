@@ -3,9 +3,12 @@
 ## The owner decision (2026-11-12)
 
 Run Amazon's `VALIDATION_PREVIEW` on 2 or 3 test listings in the brand that holds the real seller connection, through a
-one-off staff job. `VALIDATION_PREVIEW` asks Amazon to check a listing and saves nothing. Publishing stays off everywhere
-else: `AMAZON_PUBLISH_ENABLED=false` stays in `prod.env`, and the api and the worker never get the dry-run switches.
-ADR-0028 (amendment of 2026-11-12) records the design.
+one-off staff job. `VALIDATION_PREVIEW` asks Amazon to check a listing and saves nothing. The api and the worker never get
+the dry-run switches. ADR-0028 (amendment of 2026-11-12) records the design.
+
+On that day publishing was off in production. It is on now: `prod.env` has `AMAZON_PUBLISH_ENABLED=true` since 2026-11-16,
+and a listing goes to Amazon after a person approves it and presses Publish. This job still publishes nothing: that rests
+on the refusals below, not on the switch.
 
 ## What the job does and does not do
 
@@ -76,8 +79,9 @@ fails the deploy command, after the job is deleted.
    `before 404, preview reply VALID|INVALID, after 404`. Record each issue code in the client notes.
 5. **Repeat** for the second and third listing. Stop at three.
 6. **Confirm nothing stayed behind:**
-   `gcloud run jobs list --region=asia-south1 --project=<project>` shows no `aimos-amazon-preview`, and the api and
-   worker env still has `AMAZON_PUBLISH_ENABLED=false` (`deploy.sh prod status`).
+   `gcloud run jobs list --region=asia-south1 --project=<project>` shows no `aimos-amazon-preview`, and neither
+   the api (`gcloud run services describe`) nor the worker (`gcloud run worker-pools describe`) has
+   `AMAZON_PREVIEW_ONEOFF` in its env.
 
 ## If it prints STOP
 
