@@ -12,7 +12,10 @@ DW7; invariant 1).
 2. Outside any transaction: one `ReaderView.get_listing` per SKU. The sync only ever holds a
    reader (`open_reader`), never a mutating adapter; a failed read raises `RetryableJobError`,
    and an account that refuses to open (it turned non-active after step 1) fails the job with
-   AUTH_EXPIRED.
+   AUTH_EXPIRED. When Amazon refuses the account (403) before it answered anything in this job,
+   and the account's token is in order, the job fails with ACCOUNT_PERMISSION_DENIED and no retry, so the refusal is stored under its
+   own name for `note_refused_account`; the listing keeps its state and gets its next slot, as
+   after any failed read.
 3. The writes happen in the wrapper's fenced terminal transaction (`persist`,
    `status_sync_outcome.apply_sync`), which re-reads the listing under its lock.
 
@@ -41,7 +44,8 @@ That is still one look: a live listing not found stays published until a look so
 not find it either (`status_sync`, "The second look").
 A SKU that is not found stores no snapshot; the first read that finds it again always stores one
 (`_missed_at`), also when it shows nothing new. With monitoring on, `raise_gone` opens its alert
-here, on a normal and on a watched read.
+here, on a normal and on a watched read. So does `raise_not_shown` for a size of a family that the
+marketplace accepted more than a day ago and no read ever found.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.publish import ListingResult
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.adapters.registry import adds_sizes
 from app.core.config import get_settings
 from app.core.flags import marketplace_enabled, v2_feature_on
 from app.core.logging import get_logger
@@ -66,13 +71,15 @@ from app.repositories.uow import TenantUnitOfWork, tenant_uow
 from app.services import listing_snapshots
 from app.services.listing_health import verify as verify_fix
 from app.services.monitoring.gate import monitoring_on
-from app.services.monitoring.inbox import ListingRef, raise_gone
+from app.services.monitoring.inbox import ListingRef, raise_gone, raise_not_shown
 from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
+from app.workers.account_refused import note_refused_account, token_in_doubt
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
 from app.workers.readers import (
     AccountInactive,
+    AccountRefused,
     ListingRead,
     ReaderView,
     ReadFailed,
@@ -82,6 +89,7 @@ from app.workers.registry import JobContext, Outcome, Persist
 
 log = get_logger(__name__)
 SYNCABLE: Final = frozenset({"published", "failed"})
+ACCOUNT_REFUSED: Final = "Amazon did not let Kuinn read this account."
 
 
 async def run_listing_status_sync(ctx: JobContext) -> Outcome:
@@ -137,15 +145,22 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     reads: list[ItemRead] = []
+    answered = ctx.attempt > 1  # an earlier attempt may have had an answer
     try:
         for sku, parent, once_live in items:
             try:
                 got = await _read(reader, sku, payload.listing_id, with_snapshot)
+                answered = True
                 absent = _absent(got) if once_live else None
                 if absent is not None:  # T41: one such answer can be a slip of the marketplace
                     got = await _read(reader, sku, payload.listing_id, with_snapshot)
                     if _absent(got) not in (None, absent):
                         raise ReadFailed("two different answers")
+            except AccountRefused:
+                if answered or marketplace != "amazon" or await token_in_doubt(ctx, account):
+                    raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
+                await note_refused_account(ctx, account, marketplace, listing_id=payload.listing_id)
+                raise JobFailed(account_refused_report(), alert=True) from None
             except ReadFailed:
                 raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
             reads.append(
@@ -167,7 +182,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
 
     async def persist(uow: TenantUnitOfWork) -> None:
         if mark is not None:
-            save = await apply_watch(uow, payload.listing_id, mark, reads)
+            save = await apply_watch(uow, payload.listing_id, mark, reads, job_id=ctx.job_run_id)
         else:
             save = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads) is not None
         if with_snapshot and save:
@@ -306,14 +321,18 @@ async def _tell_gone(
     account_id: uuid.UUID,
     missing: frozenset[str],
 ) -> None:
-    """V2 week 2 T41: the alert of the SKUs this read did not find, in its own savepoint after the
-    sync's writes: a database or value error inside it is logged and never costs the read."""
+    """V2 week 2 T41: the alerts of the SKUs this read did not find, in their own savepoint after
+    the sync's writes: a database or value error inside it is logged and never costs the read."""
     await uow.session.flush()
     try:
         async with uow.session.begin_nested():
             told = await raise_gone(
                 uow, listing=listing, account_id=account_id, missing=missing, job_id=job_run_id
             )
+            if adds_sizes(listing.marketplace):
+                told += await raise_not_shown(
+                    uow, listing=listing, account_id=account_id, missing=missing, job_id=job_run_id
+                )
     except CrossTenantQueryError:
         raise
     except (SQLAlchemyError, ValueError) as exc:
@@ -333,15 +352,22 @@ def _read_errors(got: Any) -> list[ErrorItem]:
 
 
 def auth_expired_report() -> ErrorReport:
-    message = "The marketplace account must reconnect."
+    return _account_report(ErrorCode.AUTH_EXPIRED, "The marketplace account must reconnect.")
+
+
+def account_refused_report() -> ErrorReport:
+    return _account_report(ErrorCode.ACCOUNT_PERMISSION_DENIED, ACCOUNT_REFUSED)
+
+
+def _account_report(code: ErrorCode, message: str) -> ErrorReport:
     return ErrorReport(
         status="failed",
-        error_code=ErrorCode.AUTH_EXPIRED,
+        error_code=code,
         retryable=False,
         errors=[
             ErrorItem(
                 field="listing",
-                error_code=ErrorCode.AUTH_EXPIRED,
+                error_code=code,
                 message=message,
                 source=ErrorSource.SYSTEM,
                 retryable=False,

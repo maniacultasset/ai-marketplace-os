@@ -60,9 +60,8 @@ AGAIN_AFTER_S: Final = (2.0, 5.0)
 clock: Callable[[], float] = time.monotonic
 pause: Callable[[float], Awaitable[Any]] = asyncio.sleep
 
-ITEM_WAITS_MESSAGE: Final = (
-    "{name} did not answer for the SKU {sku}. {n} of {m} items have an answer."
-)
+ITEM_WAITS_MESSAGE: Final = "{name} did not answer for the SKU {sku}."
+ANSWERED_MESSAGE: Final = "{n} of {m} items have an answer."
 PARENT_WAITS_MESSAGE: Final = (
     "{name} did not answer for {sku}, the main item of this product, so the rest was not sent yet."
 )
@@ -74,13 +73,21 @@ Hold = Callable[[JobContext, TenantUnitOfWork], Awaitable[None]]
 
 
 def waits(
-    name: str, sku: str, *, answered: int, items: int, parent: bool = False, last: bool = False
+    name: str,
+    sku: str,
+    *,
+    answered: tuple[int, int] | None = None,
+    parent: bool = False,
+    last: bool = False,
 ) -> JobFailed:
-    """The job ends with the send still open: nothing is written before the item had its time.
-    `last`: it is the version's last send, so Publish is refused and a new version closes it."""
-    text = PARENT_WAITS_MESSAGE if parent else ITEM_WAITS_MESSAGE
-    step = LAST_SEND_STEP if last else WAIT_STEP
-    message = f"{text.format(name=name, sku=sku, n=answered, m=items)} {step}"
+    """The job ends and nothing is written before the item had its time. `answered`: how many
+    items of how many the send that is still open has an answer for; None in front of a new send,
+    which has none yet. `last`: it is the version's last send, so Publish is refused and a new
+    version closes it."""
+    words = [(PARENT_WAITS_MESSAGE if parent else ITEM_WAITS_MESSAGE).format(name=name, sku=sku)]
+    if answered is not None and not parent:
+        words.append(ANSWERED_MESSAGE.format(n=answered[0], m=answered[1]))
+    message = " ".join([*words, LAST_SEND_STEP if last else WAIT_STEP])
     return JobFailed(refusal_report(ErrorCode.SUBMISSION_NOT_APPLIED, "listing", message))
 
 
@@ -236,8 +243,7 @@ class FamilySteps:
         return waits(
             self._name,
             seller_sku,
-            answered=len(self.answered),
-            items=len(self.plan),
+            answered=(len(self.answered), len(self.plan)),
             parent=self._units[seller_sku].item_role == "parent",
             last=self._attempt >= MAX_ATTEMPTS,
         )

@@ -247,6 +247,21 @@ async def test_plain_and_gzip_documents_decode_the_same() -> None:
     assert request.headers["accept-encoding"] == "identity"
 
 
+async def test_a_document_on_amazons_file_network_is_read() -> None:
+    """Amazon's own sample answer names a `cloudfront.net` link. It is fetched under the same
+    checks: the vetted address, the host's own name in TLS and no token."""
+    from tests.support.fake_marketplace import FakeConfig
+
+    host = "d0fake.cloudfront.net"
+    app = build_fake(FakeConfig(report_doc_base=f"https://{host}"))
+    body, sent = await _download(app, await _doc(app))
+    assert body.startswith(b"\xef\xbb\xbfitem-name\t")
+    (request,) = sent.requests
+    assert request.url.host == "52.95.1.1"
+    assert request.headers["host"] == request.extensions["sni_hostname"] == host
+    assert all(not k.lower().startswith("x-amz") for k in request.headers)
+
+
 async def test_document_over_the_sp_api_cap_downloads_whole() -> None:
     app = _fake()
     body, _ = await _download(app, await _doc(app, pad_to=3 * 1024 * 1024))
@@ -296,6 +311,12 @@ async def test_redirect_refused_and_never_followed() -> None:
         "https://reports.fake.amazonaws.com:8443/__report_docs/x",
         "https://amazonaws.com/__report_docs/x",
         "https://reports.fake.amazonaws.com./__report_docs/x",
+        "http://d0fake.cloudfront.net/__report_docs/x",
+        "https://cloudfront.net/__report_docs/x",
+        "https://d0fake.cloudfront.net.attacker.io/__report_docs/x",
+        "https://d0fakecloudfront.net/__report_docs/x",
+        "https://user@d0fake.cloudfront.net/__report_docs/x",
+        "https://d0fake.cloudfront.net:8443/__report_docs/x",
     ],
 )
 async def test_off_policy_links_refused_before_any_send(url: str) -> None:
@@ -542,7 +563,7 @@ async def test_the_log_names_a_known_coding_only() -> None:
 @pytest.mark.parametrize(
     ("url", "kind"),
     [
-        ("https://d34o8swod1owfl.cloudfront.net/Sample?Key=x", "cloudfront"),
+        ("http://d34o8swod1owfl.cloudfront.net/Sample?Key=x", "cloudfront"),
         ("https://reports.example.com/x?Signature=y", "other"),
         ("https://evil.amazonaws.com.attacker.io/x", "other"),
         ("https://[broken/x", "other"),

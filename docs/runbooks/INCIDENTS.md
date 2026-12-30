@@ -65,10 +65,24 @@ The prod worker is meant to be on (`WORKER_ENABLED=true` in `prod.env`, worker p
 
 ### Token refresh failed (`token_refresh_failed`)
 
-The account moves to `needs_reconnect`, and its brand sees a reconnect task. The brand's owner
-reconnects Amazon from the dashboard (Marketplaces, Reconnect). Publishes of that account wait
-on the task; nothing is lost. Many accounts at once: check `AMAZON_CLIENT_SECRET` and the LWA app
-status in Seller Central before asking brands.
+The alert's `error_code` says which of three things happened.
+
+- `AUTH_EXPIRED`: the marketplace refused the seller's connection. The account moves to
+  `needs_reconnect`, and its brand sees a reconnect task. The brand's owner reconnects Amazon from
+  the dashboard (Marketplaces, Reconnect). Publishes of that account wait on the task. Nothing is
+  lost for 20 days; after 20 days without a connection the daily purge deletes the account with its
+  listings (`app.repositories.account_purge`), so the brand must reconnect before that.
+- `ACCOUNT_PERMISSION_DENIED`: Amazon refused to let Kuinn read the account two times, at least one
+  hour apart, with nothing answered in between. The brand sees the same task, but the account stays
+  `active`, is still read, and the 20 days do not start. Ask the brand to check in Seller Central
+  (Manage Your Apps) that Kuinn still has access, then to reconnect. Many brands at once:
+  Amazon may have taken a permission away from our own app, so check the app's status and roles in
+  the Amazon developer console before asking brands.
+- `invalid_client` or `unauthorized_client`, with `scope=app` and no account: Amazon refused our own
+  app, for every brand. Never ask a brand to reconnect. Check the LWA client secret's date and the
+  app's status in the Amazon developer console, put a new `AMAZON_CLIENT_SECRET` version in Secret
+  Manager and `deploy.sh prod deploy`. The accounts stay `active` and are tried again by themselves.
+  The alert comes once a day while it lasts.
 
 ### Failed jobs and sends (`job_dead_lettered`)
 

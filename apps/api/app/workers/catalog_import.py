@@ -70,6 +70,7 @@ from app.core.logging import get_logger
 from app.repositories.uow import tenant_uow
 from app.services import listing_snapshots
 from app.services.imports.runner import StaleAttempt
+from app.workers.account_refused import note_refused_account
 from app.workers.catalog_readers import (
     AccountInactive,
     AccountRefused,
@@ -190,10 +191,18 @@ def _failure(code: ErrorCode, message: str, ctx: JobContext) -> JobFailed:
     )
 
 
-def _refused(ctx: JobContext) -> JobFailed:
-    """One refusal says nothing of the account itself, so its state stays as it is."""
+async def _refused(ctx: JobContext, account_id: uuid.UUID, marketplace: str) -> JobFailed:
+    """One refusal says nothing of the account itself, so its state stays as it is; a second one
+    may ask for a reconnect (`note_refused_account`). The progress is kept with the failure: a
+    `report_id` in it says that Amazon had answered before it refused."""
+    async with tenant_uow(ctx.tenant_id) as uow:
+        row = await uow.job_runs.get_by_id(ctx.job_run_id)
+        progress = CatalogImportProgress.saved(None if row is None else row.result_json)
+    if progress.report_id is None:
+        await note_refused_account(ctx, account_id, marketplace)
     failed = _failure(ErrorCode.ACCOUNT_PERMISSION_DENIED, ACCOUNT_REFUSED, ctx)
     failed.alert = True
+    failed.result = progress.result()
     return failed
 
 
@@ -377,7 +386,7 @@ async def run_catalog_import(ctx: JobContext) -> Outcome:
     except NotCatalogReadable:
         raise _failure(ErrorCode.IMPORT_FAILED, NOT_READABLE, ctx) from None
     except AccountRefused:
-        raise _refused(ctx) from None
+        raise await _refused(ctx, account_id, marketplace) from None
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     try:
@@ -413,7 +422,7 @@ async def run_catalog_import(ctx: JobContext) -> Outcome:
     except AccountInactive:
         raise JobFailed(auth_expired_report()) from None
     except AccountRefused:
-        raise _refused(ctx) from None
+        raise await _refused(ctx, account_id, marketplace) from None
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     finally:

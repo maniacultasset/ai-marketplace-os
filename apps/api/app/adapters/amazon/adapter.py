@@ -145,6 +145,7 @@ from app.adapters.family import (
     failed_item,
     names,
     not_applied,
+    refused_part,
     taken,
     told,
 )
@@ -781,9 +782,16 @@ class AmazonAdapter(MarketplaceAdapter):
         lost_parent: str | None = None  # changed, and Amazon does not find it
         orphans: set[str] = set()
 
+        def refused_some() -> bool:
+            # a refused account is no refused part: its own step comes first, then the same send
+            items = {**steps.answered, **results}
+            return refused_part(
+                one for sku, one in items.items() if not stopped or sku != stopped[0]
+            )
+
         def left(sku: str, text: str, paths: Sequence[str]) -> ItemResult:
             said[text].append(sku)
-            message = told([(text, sku)], NAME, item.attempt)
+            message = told([(text, sku)], NAME, item.attempt, refused=refused_some())
             problem = not_applied(message, ErrorSource.AMAZON_ADAPTER)
             return failed_item(family[sku].mapped.unit, paths, problem)
 
@@ -849,7 +857,7 @@ class AmazonAdapter(MarketplaceAdapter):
         listed = [] if stopped is None else [stopped[1].report.errors[0]]
         parts = [(text, names(skus)) for text, skus in said.items() if skus]
         if parts:
-            message = told(parts, NAME, item.attempt)
+            message = told(parts, NAME, item.attempt, refused=refused_some())
             listed.append(not_applied(message, ErrorSource.AMAZON_ADAPTER))
         apart = {sku for skus in said.values() for sku in skus} | (
             {stopped[0]} if stopped else set()

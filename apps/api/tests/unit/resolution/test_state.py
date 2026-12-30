@@ -159,6 +159,33 @@ def test_a_family_accepted_only_in_part_says_so() -> None:
     ResolutionOut.model_validate({"state": state_of(facts), "cycles_used": 0, "next_step": step})
 
 
+MAIN = "Amazon refused the main item of this listing, and no size is on sale now. "
+SEND = "edit the text and save it as a new version, and approve and send it. Kuinn keeps looking."
+
+
+@pytest.mark.parametrize(
+    ("more", "first"),
+    [
+        ({}, "First open the problem to see what is wrong. Then"),
+        ({"seller_tasks": (T(),)}, "First answer the open question. Then"),
+        ({"marketplace_tasks": (T(),)}, "First do what the open task says. Then"),
+        ({"waiting_repairs": ("facts.gender",)}, "Kuinn has a fix ready. To send it,"),
+        (
+            {"waiting_repairs": ("facts.gender",), "other_errors": True},
+            "First open the problem to see what is wrong. Then",
+        ),
+    ],
+)
+def test_a_family_with_only_its_main_item_refused_reads_its_step(
+    more: dict[str, Any], first: str
+) -> None:
+    facts = ReadFacts(status="published", main_refused=True, open_blocking=True, **more)
+    step = next_step(state_of(facts), facts)
+    assert step == {"kind": "none", "text": f"{MAIN}{first} {SEND}"}
+    ResolutionOut.model_validate({"state": "live", "cycles_used": 0, "next_step": step})
+    assert next_step("live", ReadFacts(status="published")) == {"kind": "none"}
+
+
 # ---- labels ----
 
 

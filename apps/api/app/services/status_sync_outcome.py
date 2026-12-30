@@ -42,7 +42,7 @@ from app.repositories.uow import TenantUnitOfWork, repositories_on
 from app.services.auto_fix.policy import fact_key
 from app.services.issues import adapter_source, dedupe_key, resolution_for, sync_issues
 from app.services.listing_health.mirror import close_marketplace_row
-from app.services.publish_outcome import after_look, unanswered
+from app.services.publish_outcome import after_look, all_there, unanswered
 from app.services.resolution import reassign
 from app.services.resolution.plan import PRICE_FACTS
 from app.services.resolution.reassign import CATEGORY_PATH
@@ -51,9 +51,11 @@ from app.services.status_sync import (
     GONE_AFTER,
     GONE_RECHECK,
     MAX_POLLS,
+    NEVER_MADE,
     ItemRead,
     SyncDecision,
     next_slot,
+    refused_parent,
     spread,
     sync_decision,
     waits_for_second_look,
@@ -263,10 +265,37 @@ async def _missing_for(
     return {sku: GONE_AFTER if at is None else now - at for sku, at in since.items()}
 
 
+async def _never_made(
+    uow: TenantUnitOfWork, listing: Any, rows: Mapping[str, Any]
+) -> frozenset[str]:
+    """The sizes of a family that the marketplace never took from Kuinn. An item a read found to be
+    Kuinn's keeps the state its send wrote, so the sends say it, not the state."""
+    if len(rows) < 2 or not adds_sizes(listing.marketplace):
+        return frozenset()
+    if not any(row.marketplace_state in NEVER_MADE for row in rows.values()):
+        return frozenset()
+    return frozenset(rows) - await uow.submissions.accepted_skus(listing.id)
+
+
 async def _waits_for_answer(uow: TenantUnitOfWork, listing: Any) -> bool:
     if (listing.status, listing.status_reason) != ("failed", "publish_failed"):
         return False
     return await unanswered(uow, listing) is not None
+
+
+async def _added_waits(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """`_waits_for_answer`, for a send that adds a size to a family the marketplace has."""
+    if (listing.status, listing.status_reason) != ("failed", "publish_failed"):
+        return False
+    row = await unanswered(uow, listing)
+    return row is not None and row.operation != "create"
+
+
+async def _look(
+    uow: TenantUnitOfWork, job_id: uuid.UUID, listing: Any, reads: Sequence[ItemRead]
+) -> None:
+    shown = {r.seller_sku for r in reads if r.state is not None}
+    await after_look(uow, job_id, listing, found=await all_there(uow, listing, shown))
 
 
 async def apply_sync(
@@ -281,8 +310,8 @@ async def apply_sync(
     ):
         return None
     if await _waits_for_answer(uow, listing):
-        # a first send with no answer: this read only asks whether the marketplace has it
-        await after_look(uow, job_id, listing, found=all(r.state is not None for r in reads))
+        # a send with no answer: this read only asks whether the marketplace has it
+        await _look(uow, job_id, listing, reads)
         return None
     published = listing.status == "published"  # read before any move (CP-D16)
     rows = {r.seller_sku: r for r in await uow.listing_items.for_listing(listing.id)}
@@ -296,6 +325,7 @@ async def apply_sync(
         previous={sku: r.marketplace_state for sku, r in rows.items()},
         submission_open=open_row is not None and open_row.outcome == "accepted",
         missing_for=await _missing_for(uow, reads, rows),
+        never_made=await _never_made(uow, listing, rows),
     )
     if decision.marketplace_state is None:
         return decision
@@ -336,10 +366,16 @@ async def apply_sync(
     await _settle(uow, listing, decision, merged)
     # T41: a SKU that was not found says nothing about its old errors, so nothing is closed
     found = all(r.state is not None for r in reads)
-    # so are those of a size it refuses while the others of its family still wait (`adds_sizes`):
+    # so are those of an item it refuses while the others of its family still wait (`adds_sizes`):
     # the send ends only with the last of them, and an open issue keeps the job it was first told by
     a_size = (
-        len(rows) > 1 and adds_sizes(listing.marketplace) and "rejected" in decision.items.values()
+        len(rows) > 1
+        and adds_sizes(listing.marketplace)
+        and (
+            refused_parent(reads)
+            or "rejected"
+            in {decision.items.get(r.seller_sku) for r in reads if r.state is not None}
+        )
     )
     refuses = decision.submission_to == "rejected" or a_size
     refused_send = open_row if refuses else None
@@ -456,11 +492,14 @@ async def apply_watch(
     listing_id: uuid.UUID,
     seen: WatchMark | None,
     reads: Sequence[ItemRead] = (),
+    *,
+    job_id: uuid.UUID | None = None,
 ) -> bool:
     """The write of a watched read, under the listing lock (module docstring). True when the read
     still describes the listing, so its snapshots may be saved. A listing changed meanwhile (or a
     skipped read, `seen` None) only gets its next daily slot; one that is published, publishing,
-    paused or archived by now is not written at all: its own schedule goes on."""
+    paused or archived by now is not written at all: its own schedule goes on. When its last send
+    added a size and had no answer, the read is a look for that send too (`after_look`)."""
     listing = await uow.listings.get_for_update(listing_id)
     if listing is None or not watched(listing):
         return False
@@ -468,6 +507,8 @@ async def apply_watch(
     if seen is not None and WatchMark.of(listing) == seen:
         await uow.listings.set_columns(listing_id, last_synced_at=DbNow(), next_sync_at=slot)
         await _close_old_errors(uow, listing, reads)
+        if job_id is not None and len(reads) > 1 and await _added_waits(uow, listing):
+            await _look(uow, job_id, listing, reads)
         return True
     if listing.next_sync_at is None:
         await uow.listings.set_columns(listing_id, next_sync_at=slot)
@@ -485,7 +526,9 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
     if listing is None or listing.next_sync_at is not None:
         return
     if watched(listing):  # T40: a look that failed is tried again the next day, never counted
-        if v2_feature_on("LISTING_HEALTH_ENABLED", job.tenant_id, get_settings()):
+        if await _added_waits(uow, listing):  # but a look for a send with no answer is counted
+            await after_look(uow, job.id, listing, found=False)
+        elif v2_feature_on("LISTING_HEALTH_ENABLED", job.tenant_id, get_settings()):
             await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
         return
     if await _waits_for_answer(uow, listing):  # the look failed: it counts, the next one is due

@@ -15,7 +15,7 @@ from tests.conftest import LogCapture, SentryCapture
 
 from .auth_support import audit_rows
 from .conftest import LOCAL_HOSTS
-from .marketplace_support import MktWorld, account_rows, connected_account, mapi, mkt
+from .marketplace_support import MKT_ENV, MktWorld, account_rows, connected_account, mapi, mkt
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["mapi", "mkt"]
@@ -183,6 +183,41 @@ async def test_token_refresh_invalid_client_no_reconnect(
         row["status"] == "active" and row["last_refresh_error_code"] == "MARKETPLACE_UNKNOWN_ERROR"
     )
     assert _tasks(mkt, due_account["id"]) == []
+
+
+async def test_a_refused_app_gives_one_alert_a_day_and_no_reconnect(
+    mkt: MktWorld,
+    mapi: httpx.AsyncClient,
+    due_account: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    log_lines: Callable[..., LogCapture],
+) -> None:
+    """The marketplace refuses our application: one alert for all accounts of the day, about the
+    app and no seller; each account stays active, asks its seller nothing and is tried again."""
+    from app.core.config import get_settings
+
+    other = await connected_account(mapi, mkt, "owner@bharat.test", seller="A2REFRESH")
+    _due(mkt, other["id"])
+    capture = log_lines()
+    monkeypatch.setenv("AMAZON_CLIENT_SECRET", "not-the-current-one")
+    get_settings.cache_clear()
+    assert await _refresh(mkt, due_account["id"]) == "transient"
+    assert await _refresh(mkt, other["id"], slug="bharat") == "transient"
+    assert await _refresh(mkt, due_account["id"]) == "transient"
+    alerts = [line for line in capture.lines() if line["message"] == "alert.token_refresh_failed"]
+    assert len(alerts) == 1 and alerts[0]["severity"] == "WARNING"
+    assert (alerts[0]["marketplace"], alerts[0]["scope"], alerts[0]["error_code"]) == (
+        "amazon",
+        "app",
+        "invalid_client",
+    )
+    assert "account_id" not in alerts[0] and "tenant_id" not in alerts[0]
+    for account in (due_account["id"], other["id"]):
+        assert _row(mkt, account)["status"] == "active" and _tasks(mkt, account) == []
+    monkeypatch.setenv("AMAZON_CLIENT_SECRET", MKT_ENV["AMAZON_CLIENT_SECRET"])
+    get_settings.cache_clear()
+    assert await _refresh(mkt, due_account["id"]) == "refreshed"
+    assert _row(mkt, due_account["id"])["last_refresh_error_code"] is None
 
 
 async def test_token_refresh_lock_held_skipped(mkt: MktWorld, due_account: dict[str, Any]) -> None:

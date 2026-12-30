@@ -41,20 +41,30 @@ LAST_SEND_STEP: Final = (
     "version, then approve and publish it."
 )
 """What follows the last send of a version (`publish_gate`): only a new version goes on."""
-_ON_THE_LAST_SEND: Final[Mapping[str, str]] = {
-    CLOSED_MESSAGE: "{name} did not answer for the SKU {skus} and does not show it.",
+REFUSED_STEP: Final = (
+    "Another part of this send was refused. Correct that first, then approve and publish. Kuinn "
+    "sends what is missing too."
+)
+"""What follows a send that was refused in part: the same version is not sent again."""
+CLOSED_ONLY: Final = "{name} did not answer for the SKU {skus} and does not show it."
+_WITH_NO_STEP: Final[Mapping[str, str]] = {
+    CLOSED_MESSAGE: CLOSED_ONLY,
     NOT_SENT_MESSAGE: "Not sent, because {name} stopped answering before them: {skus}.",
 }
 
 
-def told(parts: Iterable[tuple[str, str]], name: str, attempt: int) -> str:
+def told(
+    parts: Iterable[tuple[str, str]], name: str, attempt: int, *, refused: bool = False
+) -> str:
     """`parts` (a sentence, the SKUs it names) as one message of send number `attempt` of the
-    version. On the last one no sentence asks for another send: `LAST_SEND_STEP` ends them all."""
-    own = _ON_THE_LAST_SEND if attempt >= MAX_ATTEMPTS else {}
+    version. Where the version cannot be sent again no sentence asks for it: `LAST_SEND_STEP` ends
+    them all on the last send, `REFUSED_STEP` where another item was `refused`."""
+    step = LAST_SEND_STEP if attempt >= MAX_ATTEMPTS else REFUSED_STEP if refused else None
+    own = {} if step is None else _WITH_NO_STEP
     parts = list(parts)
     words = [own.get(text, text).format(name=name, skus=skus) for text, skus in parts]
-    if any(text in own for text, _ in parts):
-        words.append(LAST_SEND_STEP)
+    if step is not None and any(text in own for text, _ in parts):
+        words.append(step)
     return " ".join(words)
 
 
@@ -99,6 +109,12 @@ class Steps(Protocol):
 def taken(item: ItemResult) -> bool:
     """The marketplace took the item, or a part of it."""
     return any(f.status == "succeeded" for f in item.fields)
+
+
+def refused_part(items: Iterable[ItemResult]) -> bool:
+    """A part of `items` was refused for good: only a corrected version carries it again."""
+    errors = [f.error for item in items for f in item.fields if f.status == "failed"]
+    return any(error is not None and not error.retryable for error in errors)
 
 
 def names(skus: Sequence[str]) -> str:
