@@ -26,7 +26,8 @@ writes Amazon's issues as `amazon_adapter` rows of the `preview` channel (CP-D4)
   otherwise the verdict is stale and nothing is written, so a late ERROR never lands on an
   approved or published version (the publish gate would refuse it). Then: the issues (full scope
   of the sent paths; v2-5 W2-A, on an adopted listing only the ERRORs its PATCH would carry,
-  `blocks_adopted`), `remote_check_*`, and the move: an ERROR moves `validated`, `needs_review`
+  `blocks_adopted`; a field whose barcode search got no answer closes nothing, its warning only
+  joins what is open), `remote_check_*`, and the move: an ERROR moves `validated`, `needs_review`
   or `approved` to `blocked/validation_errors` (`revalidate`; an approval is voided); a clean
   verdict on a `blocked/validation_errors` listing with no other open ERROR moves it back to the
   Rules verdict (`validated`, or `needs_review` while a WARNING row is open). `failed` moves
@@ -46,6 +47,7 @@ from typing import Any, Final, Literal
 from mkos_schemas.enums import JobKind, Severity
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
+from app.adapters.amazon.precheck import CATALOG_NOT_CHECKED
 from app.adapters.base import RemotePreview
 from app.core.config import get_settings
 from app.core.errors import ConflictError
@@ -282,20 +284,27 @@ async def apply_preview(
     errors = list(result.errors)
     kept = await _adopted_errors(uow, listing, version_id, errors)
     report = ErrorReport(status="failed" if kept else "passed", errors=kept)
-    await sync_issues(
-        uow,
-        listing,
-        adapter_source(listing.marketplace),
-        report,
-        run_id=None,
-        cause="revalidate",
-        # every answered field stays in scope, so a dropped item's older row closes
-        scope_fields=sorted({*result.scope, "listing", *(e.field for e in errors)}),
-        critical_keys=await uow.product_facts.critical_keys(),
-        version_id=version_id,
-        job_id=job_id,
-        channel="preview",
-    )
+    # every answered field stays in scope, so a dropped item's older row closes; a field whose
+    # search got no answer only opens its rows: what an earlier search found there still stands
+    unread = {e.field for e in errors if e.raw_code == CATALOG_NOT_CHECKED}
+    answered = {*result.scope, "listing", *(e.field for e in errors)} - unread
+    critical_keys = await uow.product_facts.critical_keys()
+    for fields, close in ((answered, True), (unread, False)):
+        if fields:
+            await sync_issues(
+                uow,
+                listing,
+                adapter_source(listing.marketplace),
+                report,
+                run_id=None,
+                cause="revalidate",
+                scope_fields=sorted(fields),
+                critical_keys=critical_keys,
+                version_id=version_id,
+                job_id=job_id,
+                close=close,
+                channel="preview",
+            )
     blocking = any(e.severity is Severity.ERROR for e in kept)
     status = "issues" if blocking else "clean"
     await uow.listings.set_remote_check(listing.id, version_id, status, only_version=version_id)

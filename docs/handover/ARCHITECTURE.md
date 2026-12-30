@@ -787,7 +787,7 @@ codes and numbers only, never listing text or tokens.
 | `job_error_rate` | At least 20 terminal jobs of a kind in 15 min and 25 percent or more failed | no |
 | `llm_budget` | Today's model spend reaches 80 or 100 percent of a tenant's or the global daily budget | yes |
 | `queue_latency` | The oldest queued job in a queue has waited 10 minutes or more | yes |
-| `token_refresh_failed` | A marketplace refused a token refresh and the account needs reconnecting | yes |
+| `token_refresh_failed` | A marketplace refused a token refresh or, twice, an account read, and the account needs reconnecting; or it refused our app (`scope=app`) | yes |
 | `llm_credit` | The model provider key has used 50, 80 or 95 percent of its limit | yes |
 | `llm_provider_refused` | AI is paused (credit or key refused), or the credit is below its floor | yes |
 | `scan_budget` | Today's scan spend reaches 80 or 100 percent of a tenant's or the global scan budget | yes |

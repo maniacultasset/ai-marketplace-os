@@ -9,8 +9,9 @@ Outcomes are three exceptions, none of which carries the response body or any to
 `OAuthRejectedError` (the marketplace said `invalid_grant`: the user must reconnect),
 `OAuthTransientError` (a 5xx, a 429, a timeout, a connection error or any other httpx error:
 retry later) and `OAuthProtocolError` (anything else: our configuration or a reply we cannot
-trust, such as `invalid_client`, a non-JSON, undecodable or oversized body, a missing field, an
-out-of-range `expires_in` or a seller id that fails `SELLER_ID_RE`).
+trust, such as a non-JSON, undecodable or oversized body, a missing field, an out-of-range `expires_in`
+or a seller id that fails `SELLER_ID_RE`). One of these has its own name, `OAuthAppRefusedError`:
+the marketplace refused our application (`APP_REFUSALS`), which no seller can put right.
 """
 
 from __future__ import annotations
@@ -36,6 +37,9 @@ MAX_BODY_BYTES: Final = 64 * 1024
 MAX_EXPIRES_IN: Final = 86_400
 MAX_TOKEN_CHARS: Final = 4096
 MAX_SCOPES: Final = 64
+APP_REFUSALS: Final = frozenset({"invalid_client", "unauthorized_client"})
+"""RFC 6749 5.2: the errors about the client itself (our id, secret or permission), never about
+the seller's grant."""
 
 
 class OAuthError(Exception):
@@ -57,6 +61,16 @@ class OAuthTransientError(OAuthError):
 
 class OAuthProtocolError(OAuthError):
     message = "the marketplace token reply was not usable"
+
+
+class OAuthAppRefusedError(OAuthProtocolError):
+    """The marketplace refused our application; `error` is one of `APP_REFUSALS`."""
+
+    message = "the marketplace refused the application"
+
+    def __init__(self, error: str) -> None:
+        super().__init__()
+        self.error = error
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,8 +150,11 @@ async def post_token(url: str, form: dict[str, str]) -> dict[str, Any]:
         raise OAuthTransientError
     body = _json(raw)
     if 400 <= status < 500:
-        if isinstance(body, dict) and body.get("error") == "invalid_grant":
+        error = body.get("error") if isinstance(body, dict) else None
+        if error == "invalid_grant":
             raise OAuthRejectedError
+        if isinstance(error, str) and error in APP_REFUSALS:
+            raise OAuthAppRefusedError(error)
         raise OAuthProtocolError
     if status != 200 or not isinstance(body, dict):
         raise OAuthProtocolError

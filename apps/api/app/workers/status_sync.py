@@ -12,7 +12,10 @@ DW7; invariant 1).
 2. Outside any transaction: one `ReaderView.get_listing` per SKU. The sync only ever holds a
    reader (`open_reader`), never a mutating adapter; a failed read raises `RetryableJobError`,
    and an account that refuses to open (it turned non-active after step 1) fails the job with
-   AUTH_EXPIRED.
+   AUTH_EXPIRED. When Amazon refuses the account (403) before it answered anything in this job,
+   and the account's token is in order, the job fails with ACCOUNT_PERMISSION_DENIED and no retry, so the refusal is stored under its
+   own name for `note_refused_account`; the listing keeps its state and gets its next slot, as
+   after any failed read.
 3. The writes happen in the wrapper's fenced terminal transaction (`persist`,
    `status_sync_outcome.apply_sync`), which re-reads the listing under its lock.
 
@@ -71,10 +74,12 @@ from app.services.monitoring.gate import monitoring_on
 from app.services.monitoring.inbox import ListingRef, raise_gone, raise_not_shown
 from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
+from app.workers.account_refused import note_refused_account, token_in_doubt
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
 from app.workers.readers import (
     AccountInactive,
+    AccountRefused,
     ListingRead,
     ReaderView,
     ReadFailed,
@@ -84,6 +89,7 @@ from app.workers.registry import JobContext, Outcome, Persist
 
 log = get_logger(__name__)
 SYNCABLE: Final = frozenset({"published", "failed"})
+ACCOUNT_REFUSED: Final = "Amazon did not let Kuinn read this account."
 
 
 async def run_listing_status_sync(ctx: JobContext) -> Outcome:
@@ -139,15 +145,22 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     reads: list[ItemRead] = []
+    answered = ctx.attempt > 1  # an earlier attempt may have had an answer
     try:
         for sku, parent, once_live in items:
             try:
                 got = await _read(reader, sku, payload.listing_id, with_snapshot)
+                answered = True
                 absent = _absent(got) if once_live else None
                 if absent is not None:  # T41: one such answer can be a slip of the marketplace
                     got = await _read(reader, sku, payload.listing_id, with_snapshot)
                     if _absent(got) not in (None, absent):
                         raise ReadFailed("two different answers")
+            except AccountRefused:
+                if answered or marketplace != "amazon" or await token_in_doubt(ctx, account):
+                    raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
+                await note_refused_account(ctx, account, marketplace, listing_id=payload.listing_id)
+                raise JobFailed(account_refused_report(), alert=True) from None
             except ReadFailed:
                 raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
             reads.append(
@@ -339,15 +352,22 @@ def _read_errors(got: Any) -> list[ErrorItem]:
 
 
 def auth_expired_report() -> ErrorReport:
-    message = "The marketplace account must reconnect."
+    return _account_report(ErrorCode.AUTH_EXPIRED, "The marketplace account must reconnect.")
+
+
+def account_refused_report() -> ErrorReport:
+    return _account_report(ErrorCode.ACCOUNT_PERMISSION_DENIED, ACCOUNT_REFUSED)
+
+
+def _account_report(code: ErrorCode, message: str) -> ErrorReport:
     return ErrorReport(
         status="failed",
-        error_code=ErrorCode.AUTH_EXPIRED,
+        error_code=code,
         retryable=False,
         errors=[
             ErrorItem(
                 field="listing",
-                error_code=ErrorCode.AUTH_EXPIRED,
+                error_code=code,
                 message=message,
                 source=ErrorSource.SYSTEM,
                 retryable=False,
