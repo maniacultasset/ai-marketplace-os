@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -20,6 +20,7 @@ from app.adapters.amazon.held import (
 )
 from app.adapters.error_map import adapter_source
 from app.adapters.storage import ObjectStorage, StorageUnavailable, get_storage, submissions_bucket
+from app.repositories.uow import tenant_uow
 from app.workers.publish_update import GONE_MESSAGE, NOTHING_NEW_MESSAGE
 
 from .conftest import LOCAL_HOSTS
@@ -32,7 +33,7 @@ from .test_first_refusals import _sku
 from .test_first_send_existing_sku import _outcomes, _run, _said, _send, _start
 from .test_late_refusal_correction import _refused_later
 from .test_publish_identifiers import _new_version, _stored
-from .test_sent_check_api import _on, _view
+from .test_sent_check_api import _on, _read, _view
 from .test_sent_keep_api import keep
 from .test_status_sync_not_buyable import _sync
 
@@ -76,6 +77,17 @@ async def _file(amz: AmzWorld, made: Made) -> dict[str, Any]:
     key = amz.pub.submissions(made.listing_id)[-1]["payload_storage_key"]
     found: dict[str, Any] = json.loads(await get_storage().get(submissions_bucket(), key))
     return found
+
+
+def _file_is_the_request(file: dict[str, Any], line: Line, skus: list[str]) -> None:
+    """`sent` holds exactly what the last request of each item carried, and names no other item."""
+    items = file["sent"]["items"]
+    assert sorted(items) == sorted(skus)
+    for sku in skus:
+        carried = _carried(line, sku)
+        photos = sorted(name for name in carried if PHOTO in name)
+        texts = {name: one["value"] for name, one in carried.items() if name not in photos}
+        assert (items[sku]["attributes"], sorted(items[sku]["images"])) == (texts, photos)
 
 
 async def _next(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> Made:
@@ -153,6 +165,7 @@ async def test_one_half_goes_beside_the_other_as_it_is_there(
     assert float(left[kept]["value"]) == (mrp if kept == "mrp" else price)
     assert {"price", "mrp"} & set(left) == {kept}
 
+    _file_is_the_request(await _file(amz, made), line, [sku])
     # and the next update knows both: none of them goes
     await _send(api, amz, await _next(api, amz, await _now(amz, made)))
     assert OFFER not in _carried(line, sku) and _amounts(amz, sku) == expected
@@ -203,20 +216,23 @@ async def test_with_no_text_as_it_was_nothing_is_sent(
 # ---- what is not sent is not told as taken ----
 
 
+def _taken(amz: AmzWorld, made: Made) -> set[str]:
+    """The fields of this version told as taken."""
+    rows = amz.pub.rows(
+        "SELECT DISTINCT r.field FROM publish_field_results r JOIN listing_submissions s "
+        "ON s.id = r.submission_id WHERE s.listing_version_id = %s AND r.status = 'succeeded'",
+        [made.version_id],
+    )
+    return {row[0] for row in rows}
+
+
 async def test_a_left_out_path_has_no_taken_row(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line
 ) -> None:
     made, sku = await _on_sale(api, amz)
     newer = await _next(api, amz, made)
     await _send(api, amz, newer)
-    fields = {
-        row[0]
-        for row in amz.pub.rows(
-            "SELECT r.field FROM publish_field_results r JOIN listing_submissions s "
-            "ON s.id = r.submission_id WHERE s.listing_version_id = %s AND r.status = 'succeeded'",
-            [newer.version_id],
-        )
-    }
+    fields = _taken(amz, newer)
     assert "content.title" in fields
     left = {p for one in (await _file(amz, made))["left_out"][sku].values() for p in one["paths"]}
     assert {"facts.selling_price", "facts.mrp"} <= left and not fields & left
@@ -305,6 +321,49 @@ async def test_keep_holds_after_an_update_that_left_the_field_out(
         "content.description": last,
     }
     assert after["facts.mrp"]["result"] == "same"
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_the_alert_after_72_hours_tells_what_was_left_out(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, known: bool
+) -> None:
+    """A title from outside is told as before; a value with no record of it is no difference."""
+    from app.services.sent_alerts import check_account
+
+    made, sku = await _on_sale(api, amz)
+    pub = amz.pub
+    if not known:
+        key = pub.submissions(made.listing_id)[-1]["payload_storage_key"]
+        await get_storage().delete(submissions_bucket(), key)
+    await amz.control(spapi_edit={sku: {"item_name": "Their own title"}})
+    await _send(api, amz, await _write(api, amz, made, description="Other words for it."))
+    assert "product_description" in _carried(line, sku)
+    await _sync(pub, made.listing_id)
+
+    # 100 hours later, with one read 40 hours after the send and one now
+    pub.conn.execute("DELETE FROM listing_snapshots WHERE listing_id = %s", [made.listing_id])
+    pub.conn.execute("SET session_replication_role = replica")
+    pub.conn.execute(
+        "UPDATE listing_submissions SET created_at = created_at - interval '100 hours', "
+        "sent_at = sent_at - interval '100 hours', responded_at = responded_at - interval "
+        "'100 hours' WHERE listing_id = %s",
+        [made.listing_id],
+    )
+    pub.conn.execute("SET session_replication_role = origin")
+    shown = {k: v for k, v in _stored(amz, sku).items() if known or k != "material"}
+    for hours in (60, 1):
+        at = datetime.now(UTC) - timedelta(hours=hours)
+        content = {"title": "Their own title"}
+        statuses = ["BUYABLE", "DISCOVERABLE"]
+        times = {"created_at": at, "fetched_at": at}
+        _read(pub, made.listing_id, shown, content=content, statuses=statuses, **times)
+    out = await check_account(
+        lambda: tenant_uow(pub.world.tenant("acme")),
+        account_id=pub.accounts["acme"],
+        marketplace="amazon",
+        job_id=made.job_id,
+    )
+    assert (out["sent_opened"], out["sent_closed"]) == ((1, 0) if known else (0, 0))
 
 
 # ---- the stops, and the step each one names ----
@@ -485,6 +544,8 @@ async def test_a_retry_carries_no_more_than_what_changed(
     for body in sent:
         assert "/attributes/item_name" in str(body) and OFFER not in str(body)
     assert _outcomes(amz, made)[-1][2] == "accepted"
+    taken = _taken(amz, newer)
+    assert "content.title" in taken and not {"facts.selling_price", "facts.mrp"} & taken
     assert _amounts(amz, sku)[0] == 399.0
 
 
@@ -495,10 +556,16 @@ async def _start_and_end(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> s
     return job_id
 
 
+@pytest.mark.parametrize("after_an_update", [False, True])
 async def test_send_again_is_never_held(
-    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    line: Line,
+    monkeypatch: pytest.MonkeyPatch,
+    after_an_update: bool,
 ) -> None:
-    """The seller asks for one field: its value is the one Kuinn sent before, and it goes."""
+    """The seller asks for one field: its value is the one Kuinn sent before, and it goes; also
+    when an update left it out in between."""
     import app.workers.status_sync as worker
     from app.core.config import get_settings
 
@@ -511,6 +578,10 @@ async def test_send_again_is_never_held(
     await amz.control(
         spapi_edit={sku: {"item_name": "Their own title"}}, spapi_price={sku: {"our_price": "399"}}
     )
+    if after_an_update:
+        made = await _write(api, amz, made, description="Other words for it.")
+        await _send(api, amz, made)
+        assert _stored(amz, sku)["item_name"][0]["value"] == "Their own title"
     await _sync(amz.pub, made.listing_id)
     view = await _view(api, amz.pub, made.listing_id)
     (asked,) = [f for f in view["items"][0]["fields"] if f["field"] == "content.title"]
@@ -561,6 +632,7 @@ async def test_one_size_of_three_changes_and_the_others_keep_their_price(
     assert line.asked == [("PATCH", medium)]  # nothing else changed, so nothing else goes
     assert set(_carried(line, medium)) == {OFFER}
     assert _amounts(amz, medium) == (price - 50, mrp) and _amounts(amz, small)[0] == 399.0
+    _file_is_the_request(await _file(amz, again), line, [medium])
     assert _outcomes(amz, again)[-1] == (1, "update", "accepted", None)
     assert set((await _file(amz, again))["left_out"]) == set(one.skus)
 
@@ -571,6 +643,8 @@ async def test_one_size_that_is_gone_is_named_and_not_written(
     one = await _family_on_sale(api, amz)
     lost = one.sizes[1]
     await amz.control(spapi_deleted=[lost])
+    source = adapter_source("amazon").value
+    price = await open_issue(amz.world, one.made, source=source, field_path="facts.selling_price")
     line.asked.clear()
     newer = await _next(api, amz, one.made)
     job_id = await _start_and_end(api, amz, newer)
@@ -578,6 +652,8 @@ async def test_one_size_that_is_gone_is_named_and_not_written(
     assert _outcomes(amz, newer)[-1][1:3] == ("update", "partially_accepted")
     _status, _code, words = _said(amz, job_id)
     assert words.startswith(f"Amazon does not find {lost}, so their change was not made."), words
+    # no price went for any size, so a problem with a price is not over
+    assert amz.pub.scalar("SELECT status FROM listing_issues WHERE id = %s", [price]) == "open"
 
 
 async def test_a_family_that_is_gone_is_not_updated(
@@ -596,17 +672,31 @@ async def test_a_family_taken_up_again_keeps_the_plan_of_its_file(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line
 ) -> None:
     one = await _family_on_sale(api, amz)
-    small, medium, *_rest = one.sizes
-    await amz.control(spapi_price={small: {"our_price": "399"}, medium: {"our_price": "398"}})
+    small, medium, large = one.sizes[:3]
+    price, mrp = _amounts(amz, large)
+    await amz.control(
+        spapi_price={
+            small: {"our_price": "399"},
+            medium: {"our_price": "398"},
+            large: {"mrp": str(mrp + 100)},
+        }
+    )
+    product = amz.pub.scalar("SELECT id FROM products WHERE sku = %s", [large])
+    await _correct(api, amz, one.made, product=product, selling_price=f"{price - 50:.2f}")
     newer = await _next(api, amz, one.made)
-    line.drop = {small}
+    line.drop = {large}
     job_id = await _start(api, amz, newer)
     assert await _run(job_id) == "retry"
     await _until_ended(job_id)
     assert _outcomes(amz, newer)[-1] == (1, "update", "accepted", None)
     for sku in one.skus:
         for body in line.bodies[sku][1:]:
-            assert "/attributes/item_name" in str(body) and OFFER not in str(body)
+            assert "/attributes/item_name" in str(body)
+            assert (OFFER in str(body)) is (sku == large)
+    first, second = line.bodies[large][-2:]
+    assert first == second
+    # its price is new, and the MRP the seller set there stays
+    assert _amounts(amz, large) == (price - 50, mrp + 100)
     assert (_amounts(amz, small)[0], _amounts(amz, medium)[0]) == (399.0, 398.0)
 
 

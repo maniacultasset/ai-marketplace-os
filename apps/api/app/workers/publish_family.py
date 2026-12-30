@@ -162,7 +162,7 @@ class FamilySteps:
         self._ctx, self._user, self._send = ctx, user_id, send_id
         self._hold, self.look, self._check = hold, look, check
         self._name, self._began, self._now = name, began, clock()
-        self._gone = frozenset(gone)
+        self.gone = frozenset(gone)
         self._attempt = item.attempt
         self._units = {u.seller_sku: u for u in item.units() if u.seller_sku in plan}
         self._paths = {sku: tuple(paths[sku]) for sku in self._units}
@@ -189,7 +189,7 @@ class FamilySteps:
 
     async def before(self, seller_sku: str) -> ItemResult | Step:
         self._in_time()
-        if seller_sku in self._gone:
+        if seller_sku in self.gone:
             raise ListingNotFound(seller_sku)
         if seller_sku in self.later:
             if await self.look(seller_sku):

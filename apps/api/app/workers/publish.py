@@ -1276,8 +1276,11 @@ def _ctx_for(
     per_sku: Any,
     *,
     fence_job: bool = True,
+    gone: Collection[str] = (),
 ) -> AttemptCtx:
+    """`gone`: the items that are told as not found and not sent, so their paths close nothing."""
     sent = per_sku if per_sku else _fields_for(item)
+    sent = {sku: paths for sku, paths in sent.items() if sku not in gone}
     return AttemptCtx(
         job_id=ctx.job_run_id,
         tenant_id=ctx.tenant_id,
@@ -1527,7 +1530,8 @@ async def _call(
         # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     adding: Collection[str] = () if family is None else family.adding
-    attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
+    gone: Collection[str] = () if family is None else family.gone
+    attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job, gone=gone)
     attempt_ctx = dataclasses.replace(
         attempt_ctx,
         create=operation == "create",
