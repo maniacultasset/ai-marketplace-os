@@ -18,6 +18,7 @@ from .conftest import LOCAL_HOSTS
 from .preview_support import prev, preview_jobs, preview_rows
 from .publish_support import PubWorld
 from .review_support import REVIEWER, edited, generated, item, post_approve, run_job
+from .test_remote_preview_revert import _set_colour
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["prev"]
@@ -208,6 +209,60 @@ async def test_a_failed_search_says_not_checked(prev: PubWorld) -> None:
     assert [r["marketplace_code"] for r in rows] == ["catalog:not_checked"] * len(seen)
     assert {r["severity"] for r in rows} == {"warning"}
     assert prev.listing(made.listing_id)["remote_check_status"] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("judged", "own_issue"),
+    [(True, False), (True, True), (False, False)],
+    ids=["facts_judged_before", "own_issue_there", "new_facts"],
+)
+async def test_a_search_with_no_answer_keeps_the_block(
+    api: httpx.AsyncClient, prev: PubWorld, judged: bool, own_issue: bool
+) -> None:
+    """Only an answer closes what an earlier search found, whatever else the marketplace says
+    about that field; the next validate asks again. Facts the rules never judged move the listing
+    on their own verdict, and the approve gate still refuses it."""
+    from app.adapters.amazon.client import failure
+    from app.adapters.amazon.mapping import error
+    from app.adapters.base import MarketplaceUnavailable, PrecheckResult
+
+    def codes() -> list[tuple[str, str]]:
+        rows = _open(prev, made.listing_id)
+        return sorted((r["severity"], r["marketplace_code"]) for r in rows)
+
+    def state() -> tuple[str, str]:
+        listing = prev.listing(made.listing_id)
+        return listing["status"], listing["status_reason"]
+
+    made = await generated(prev.world)
+    await _checked(prev, made.listing_id)
+    if judged:
+        await _set_colour(api, prev, made.listing_id, "red")
+    _script(prev, _catalog("catalog:other_brand", Severity.ERROR))
+    await _set_colour(api, prev, made.listing_id, "black")
+    assert state() == ("blocked", "validation_errors")
+    known = ("error", "catalog:other_brand")
+    assert codes() == [known]
+
+    prev.fake.precheck_error = MarketplaceUnavailable(
+        failure(ErrorCode.MARKETPLACE_UNAVAILABLE, "down")
+    )
+    if own_issue:
+        own = error("facts.identifier", ErrorCode.VALUE_NOT_ALLOWED, "Not a valid barcode.")
+        prev.fake.preview_errors = [own.model_copy(update={"raw_code": "99300"})]
+    await _set_colour(api, prev, made.listing_id, "red")
+    assert state() == (("blocked", "validation_errors") if judged else ("validated", None))
+    assert {known, ("warning", "catalog:not_checked")} <= set(codes())
+    assert (("error", "99300") in codes()) is own_issue
+    response = await post_approve(api, prev.world, REVIEWER, [item(made)])
+    assert response.json()["items"][0]["http_status"] in (409, 422)
+
+    prev.fake.precheck_error, prev.fake.preview_errors = None, []
+    prev.fake.precheck_result = PrecheckResult(checked=1, scope=("facts.identifier", "listing"))
+    await _set_colour(api, prev, made.listing_id, "black" if own_issue else "red")
+    assert codes() == []
+    response = await post_approve(api, prev.world, REVIEWER, [item(made)])
+    assert response.json()["items"][0]["http_status"] == 200
 
 
 async def test_precheck_adapter_error_never_fails_the_job(prev: PubWorld) -> None:
