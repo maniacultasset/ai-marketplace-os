@@ -612,32 +612,100 @@ async def test_one_size_partly_refused_can_be_corrected(
     assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
-@pytest.mark.parametrize("level", ["style", "size"])
-async def test_a_size_amazon_never_made_gets_no_version_that_cannot_be_sent(
-    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, level: str
-) -> None:
+async def _one_size_refused(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    names: list[str],
+    status: str = "failed",
+) -> tuple[Made, dict[str, uuid.UUID], str]:
+    """A family of which Amazon took everything but one size; it takes every later send."""
     monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
     sku, kids = _family(amz.pub)
     made = await approved(amz.pub, sku=sku)
     refused = sorted(kids)[1]
     amz.state.spapi_issues[refused] = [
-        {"code": "19038", "message": OWN_WORDS, "severity": "ERROR", "attributeNames": []}
+        {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": names}
     ]
     amz.state.spapi_invalid.add(refused)
     await publish_and_run(api, amz.pub, made)
     amz.state.spapi_issues.pop(refused, None)
     amz.state.spapi_invalid.discard(refused)
-    assert amz.pub.listing(made.listing_id)["status_reason"] == "publish_partial"
-    writes = amz.writes()
+    row = amz.pub.listing(made.listing_id)
+    assert (row["status"], row["published_version_id"]) == (status, None)
+    return made, kids, refused
 
+
+def _writes(amz: AmzWorld, after: int) -> list[tuple[str, str, dict[str, Any]]]:
+    """Method, SKU and attributes of every write but the first `after`."""
+    out = []
+    for call in [c for c in amz.state.calls if c["method"] in ("PUT", "PATCH")][after:]:
+        body = json.loads(call["body"])
+        values = body.get("attributes") or {
+            p["path"].removeprefix("/attributes/"): p["value"] for p in body["patches"]
+        }
+        out.append((call["method"], call["path"].rsplit("/", 1)[1], values))
+    return out
+
+
+async def _joins(
+    api: httpx.AsyncClient, amz: AmzWorld, fixed: Made, refused: str, writes: int
+) -> dict[str, Any]:
+    """The corrected version is approved and sent: the refused size as a new item, every other
+    item as a change. What the new item carries."""
+    assert await _state(api, amz, fixed) == {"kind": "approve", "can_approve": True}
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    assert amz.writes() == writes  # nothing goes out by itself
+    await _send(api, amz, fixed)
+    row = amz.pub.listing(fixed.listing_id)
+    assert (row["status"], row["published_version_id"]) == ("published", fixed.version_id)
+    sent = _writes(amz, writes)
+    assert [(how, sku) for how, sku, _ in sent if how == "PUT"] == [("PUT", refused)]
+    items = {
+        sku for (sku,) in amz.pub.rows(
+            "SELECT seller_sku FROM listing_items WHERE listing_id = %s", [fixed.listing_id]
+        )
+    }  # fmt: skip
+    changed = [sku for how, sku, _ in sent if how == "PATCH"]
+    assert sorted(changed) == sorted(items - {refused})
+    assert {key[1] for key in amz.state.spapi_items} >= items
+    assert not any(BARCODE[0] in values for how, _, values in sent if how == "PATCH")
+    return next(values for how, _, values in sent if how == "PUT")
+
+
+@pytest.mark.parametrize("level", ["style", "size"])
+async def test_a_corrected_size_joins_its_family(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    made, kids, refused = await _one_size_refused(api, amz, monkeypatch, "19038", [])
+    writes = amz.writes()
     product = kids[refused] if level == "size" else None
-    headers = amz.world.headers(OWNER)
+    fixed = await _correct(api, amz, made, product=product, selling_price="450.00")
+    assert fixed.version_id != made.version_id
+    await _joins(api, amz, fixed, refused, writes)
+    assert _open_errors(amz, made) == []
+
+
+async def test_a_partly_taken_family_says_what_comes_next(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, _kids, _refused_size = await _one_size_refused(api, amz, monkeypatch, "19038", [])
     url = f"/api/v1/listings/{made.listing_id}/resolution"
-    before = (await api.get(url, headers=headers)).json()
-    same = await _correct(api, amz, made, product=product, selling_price="450.00")
-    after = (await api.get(url, headers=headers)).json()
-    assert same.version_id == made.version_id
-    assert amz.writes() == writes
-    for read in (before, after):  # the step is said, and does not promise a send
-        assert read["next_step"]["kind"] == "none"
-        assert "cannot send the rest again yet" in read["next_step"]["text"]
+    read = (await api.get(url, headers=amz.world.headers(OWNER))).json()
+    assert read["next_step"] == {
+        **read["next_step"],
+        "kind": "none",
+        "text": "The marketplace accepted only a part of this listing. Correct what it refused, "
+        "then approve and send. Kuinn adds the missing sizes and sends changes for the others.",
+    }
+
+
+def _code_of(amz: AmzWorld, made: Made) -> str:
+    return str(
+        amz.pub.scalar(
+            "SELECT error_code FROM listing_issues WHERE listing_id = %s "
+            "AND field_path = 'facts.identifier' ORDER BY created_at LIMIT 1",
+            [made.listing_id],
+        )
+    )

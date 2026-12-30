@@ -37,6 +37,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 
+from app.adapters.registry import adds_sizes
 from app.core.errors import NotFoundError
 from app.core.rbac import Principal
 from app.core.seller_text import without_api_text
@@ -108,6 +109,11 @@ PARTLY_SENT_TEXT: Final = (
     "The marketplace accepted only a part of this listing. Kuinn cannot send the rest again yet. "
     "Fix it in your seller account on the marketplace, or ask Kuinn support."
 )
+PARTLY_SENT_ADDS_TEXT: Final = (
+    "The marketplace accepted only a part of this listing. Correct what it refused, then approve "
+    "and send. Kuinn adds the missing sizes and sends changes for the others."
+)
+"""Where a later send can make a missing size (`registry.adds_sizes`)."""
 
 
 # ---- labels ----
@@ -396,6 +402,8 @@ class ReadFacts:
     before the send): no version is approved twice, so only a new one goes on."""
     partly_sent: bool = False
     """A `failed` family the marketplace accepted only a part of, with nothing Kuinn can retry."""
+    adds_sizes: bool = False
+    """A later send of the family makes the sizes the marketplace never took."""
     barcode_kept: bool = False
     """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
     unconfirmed_by: str | None = None
@@ -518,7 +526,7 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
             "text": "Kuinn prepared a fix. Another team member approves and resends it.",
         }
     if f.partly_sent:
-        return {"kind": "none", "text": PARTLY_SENT_TEXT}
+        return {"kind": "none", "text": PARTLY_SENT_ADDS_TEXT if f.adds_sizes else PARTLY_SENT_TEXT}
     return {"kind": "none"}
 
 
@@ -704,12 +712,16 @@ def attempts(
 # ---- the read ----
 
 
+async def _is_family(uow: TenantUnitOfWork, listing: Any) -> bool:
+    return len(await uow.listing_items.for_listing(listing.id)) > 1
+
+
 async def part_of_family_refused(uow: TenantUnitOfWork, listing: Any) -> bool:
     """A family (several items) the marketplace took only in part, now or at any send before it
-    accepted the whole. Every later send is a change, and a change cannot make a size the
-    marketplace never made. Read from the submissions: the status sync puts an unseen size back
+    accepted the whole. Unless a later send can add a size (`registry.adds_sizes`), it is a change,
+    and a change cannot make one the marketplace never made. Read from the submissions: the status sync puts an unseen size back
     to `processing`."""
-    if len(await uow.listing_items.for_listing(listing.id)) < 2:
+    if not await _is_family(uow, listing):
         return False
     if listing.status_reason == "publish_partial":
         return True
@@ -789,6 +801,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     fix_job_ids = {j.id for j in jobs if _is_fix_job(j)}
     current = versions.get(listing.current_version_id) if listing.current_version_id else None
     latest = submissions[0] if submissions else None
+    adds = adds_sizes(listing.marketplace) and await _is_family(uow, listing)
     facts = ReadFacts(
         status=listing.status,
         status_reason=listing.status_reason,
@@ -827,7 +840,10 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and listing.status in ("validated", "needs_review")
             and latest is not None
             and latest.listing_version_id != listing.current_version_id
-            and latest.outcome in ("rejected", "error")
+            and (
+                latest.outcome in ("rejected", "error")
+                or (adds and latest.outcome == "partially_accepted")
+            )
         ),
         approved_before=(
             current is not None
@@ -841,6 +857,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             and not report_retryable(latest.error_report_json)
             and await part_of_family_refused(uow, listing)
         ),
+        adds_sizes=adds,
         barcode_kept=await _barcode_kept(uow, listing, open_errors),
         unconfirmed_by=(
             listing.marketplace.capitalize()

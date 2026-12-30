@@ -57,6 +57,7 @@ from mkos_schemas.errors import MAX_ERROR_ITEMS, ErrorItem, ErrorReport
 from mkos_schemas.listing import CanonicalListing, ListingContent, ListingKeywords
 from pydantic import ValidationError
 
+from app.adapters.registry import adds_sizes
 from app.core.errors import ConflictError, InputError, NotFoundError
 from app.core.logging import get_logger
 from app.core.rbac import Principal
@@ -598,8 +599,8 @@ async def resend_corrected(
     409 LISTING_BUSY and nothing of the product edit is kept.
 
     Left alone too: an adopted listing, whose update never carries these values, and a family the
-    marketplace took only a part of, where a change cannot make the size it refused
-    (`part_of_family_refused`)."""
+    marketplace took only a part of (`part_of_family_refused`), where no later send can make the
+    size it refused (`adds_sizes`)."""
     facts = sorted(CORRECTABLE.keys() & set(changed))
     if not facts:
         return
@@ -625,6 +626,8 @@ async def resend_corrected(
         )
         if not any(_corrects(row, product, own) for row in rows):
             continue
-        if await is_adopted(uow, listing.id) or await part_of_family_refused(uow, listing):
+        if await is_adopted(uow, listing.id):
+            continue
+        if not adds_sizes(listing.marketplace) and await part_of_family_refused(uow, listing):
             continue
         await fact_edit(uow, principal, listing, [f"facts.{key}" for key in carried])
