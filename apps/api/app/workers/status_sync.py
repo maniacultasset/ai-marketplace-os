@@ -167,7 +167,7 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
 
     async def persist(uow: TenantUnitOfWork) -> None:
         if mark is not None:
-            save = await apply_watch(uow, payload.listing_id, mark, reads)
+            save = await apply_watch(uow, payload.listing_id, mark, reads, job_id=ctx.job_run_id)
         else:
             save = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads) is not None
         if with_snapshot and save:

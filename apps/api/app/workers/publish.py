@@ -1565,13 +1565,14 @@ def _found_applied(ctx: JobContext, attempt_ctx: AttemptCtx) -> Outcome:
 
 async def _settle_sent(ctx: JobContext, prep: Prepared, adapter: MarketplaceAdapter) -> Outcome:
     """The whole of a `trigger = "read"` job: the first send that had no answer is `accepted` when
-    the marketplace has every SKU of it. Anything else ends the job with the row still `pending`,
-    for the next look or a person. Nothing is sent from here."""
+    the marketplace has every SKU of it, and one of a family ends with what each item has. Anything
+    else ends the job with the row still `pending`, for the next look or a person. Nothing is sent
+    from here."""
     row = prep.open_row
     if (
         row is not None
         and row.listing_version_id == prep.version_id
-        and row.operation == "create"
+        and row.operation in ("create", "patch")
         and row.sent_at is not None
     ):
         item = _adapter_listing(
@@ -1580,7 +1581,9 @@ async def _settle_sent(ctx: JobContext, prep: Prepared, adapter: MarketplaceAdap
         kept = await _kept(ctx, prep, adapter, row)
         if kept is not None:
             return await _settle_family(ctx, prep, adapter, item, row, *kept)
-        found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
+        found, unsure = False, None
+        if row.operation == "create":  # a change says nothing by being there
+            found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
         if found and unsure is None:
             own = row.job_id == ctx.job_run_id
             return _found_applied(ctx, _ctx_for(ctx, prep, row.id, item, None, fence_job=own))
