@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final
 
 from mkos_schemas.codes import ErrorCode
 from sqlalchemy import text
+
+from app.db.models.ops import JobRun
+from app.repositories.base import TenantScopedRepository
 
 APART: Final = timedelta(hours=1)
 """Amazon asks for up to 60 minutes before a refused request is tried again."""
@@ -77,10 +80,8 @@ _TOKEN_IN_DOUBT: Final = text("""
     """)
 
 
-class AccountRefusalRepository:
-    def __init__(self, db: Any, tenant_id: uuid.UUID) -> None:
-        self.db = db
-        self.tenant_id = tenant_id
+class AccountRefusalRepository(TenantScopedRepository[JobRun]):
+    model = JobRun
 
     async def token_in_doubt(self, account_id: uuid.UUID) -> bool:
         """Did the last renewal of the token fail, or is the stored token past its time? A refused
