@@ -32,6 +32,10 @@ RECONNECT_QUESTION: Final = "Reconnect this marketplace account."
 RECONNECT_REASON: Final = (
     "The marketplace refused to refresh the connection; publishing to it waits for a reconnect."
 )
+REFUSED_READS_REASON: Final = (
+    "The marketplace refused to let Kuinn read this account two times, at least one hour apart. "
+    "Check in your seller account that Kuinn still has access, then reconnect."
+)
 
 CONNECTED_QUESTION: Final = "Connect the marketplace account again."
 CONNECTED_REASON: Final = (
@@ -97,7 +101,7 @@ def answered_with_value() -> ColumnElement[bool]:
 class HumanTaskRepository(TenantScopedRepository[HumanTask]):
     model = HumanTask
 
-    async def open_reconnect(self, account_id: uuid.UUID) -> bool:
+    async def open_reconnect(self, account_id: uuid.UUID, reason: str = RECONNECT_REASON) -> bool:
         """Open the account's reconnect task; False when one is already live."""
         stmt = (
             insert(HumanTask)
@@ -107,7 +111,7 @@ class HumanTaskRepository(TenantScopedRepository[HumanTask]):
                 target_path=RECONNECT_TARGET,
                 marketplace_account_id=account_id,
                 question=RECONNECT_QUESTION,
-                reason=RECONNECT_REASON,
+                reason=reason,
                 expected_answer=dict(RECONNECT_ANSWER),
                 resume_from="publish",
             )
