@@ -15,8 +15,9 @@ on the refusals below, not on the switch.
 - `deploy.sh prod amazon-preview ...` creates the Cloud Run job `aimos-amazon-preview` (worker identity, shell role,
   `DATABASE_URL` and `AMAZON_CLIENT_SECRET` only, one task, no retry), executes it once, waits, prints the log of this
   execution only, then deletes the job. Any exit after the job is created (a failure, Ctrl-C) deletes it too.
-- Only that job's env has `AMAZON_PUBLISH_ENABLED=true`, `AMAZON_VALIDATION_PREVIEW_ENABLED=true`,
-  `AMAZON_CATALOG_PRECHECK_ENABLED` (true only with `--precheck`) and `AMAZON_PREVIEW_ONEOFF=1`. Any role but the shell
+- That job's env has `AMAZON_PUBLISH_ENABLED=true` (as every role has now), and, alone among the roles,
+  `AMAZON_VALIDATION_PREVIEW_ENABLED=true`, `AMAZON_CATALOG_PRECHECK_ENABLED` (true only with `--precheck`) and
+  `AMAZON_PREVIEW_ONEOFF=1`. Any role but the shell
   refuses to boot with `AMAZON_PREVIEW_ONEOFF`, and the job refuses to run without it.
 - It refuses (nothing sent) unless: the staff email is an active platform admin; the listing is Amazon, not paused or
   archived, in `validated`, `needs_review`, `approved` or `blocked/validation_errors`; its account is `active`; the
