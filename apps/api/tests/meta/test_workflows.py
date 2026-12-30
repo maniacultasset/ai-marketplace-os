@@ -1,6 +1,7 @@
 """AC12, AC13: the workflow files and the composite action (EXECUTION-PLAN.md:245-260;
-CANON.md:21, :77; CANON-ADDENDUM.md §11; ADR-0013 §5). S26 split api-tests into two required
-jobs (api-tests, api-tests-integration; KNOWN-ISSUES §E), so there are 11 required checks."""
+CANON.md:21, :77; CANON-ADDENDUM.md §11; ADR-0013 §5). The api suite runs as three
+required jobs (api-tests, api-tests-integration, api-tests-integration-2; KNOWN-ISSUES §E), so
+there are 12 required checks."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ PR_FILES = {
         "api-typecheck",
         "api-tests",
         "api-tests-integration",
+        "api-tests-integration-2",
         "tenant-isolation",
         "lint-imports",
         "bootstrap",
@@ -31,17 +33,18 @@ PUSH_FILE = "main-gitleaks.yml"
 PUBLISH_FILE = "publish-schemas.yml"
 ALL_FILES = [*PR_FILES, PUSH_FILE, PUBLISH_FILE]
 REQUIRED_CHECKS = {job for jobs in PR_FILES.values() for job in jobs}
-# The api suite's two shards (tests/support/shard.py): the same services, steps and env.
-API_TEST_JOBS = ("api-tests", "api-tests-integration")
+# The api suite's three shards (tests/support/shard.py): the same services, steps and env.
+API_TEST_JOBS = ("api-tests", "api-tests-integration", "api-tests-integration-2")
 TIMEOUTS = {"ci-api.yml": 15, "contracts.yml": 10, "ci-meta.yml": 5, PUSH_FILE: 5, PUBLISH_FILE: 10}
 # Per-job exceptions: the api suite with coverage outgrew 15 min on the runner (S13b); since S26
-# each of its two shards aims at ~25 min, capped at 55 (headroom for a slow runner; the shards reached 36-40 min by wave D).
-JOB_TIMEOUTS = {("ci-api.yml", "api-tests"): 75, ("ci-api.yml", "api-tests-integration"): 75}
+# it runs in shards. Two of them reached the 75 min cap, so there are three, each about 40 min.
+JOB_TIMEOUTS = {("ci-api.yml", job): 75 for job in API_TEST_JOBS}
 ENV_JOBS = {
     "api-lint": "mos_test",
     "api-typecheck": "mos_test",
     "api-tests": "mos_test",
     "api-tests-integration": "mos_test",
+    "api-tests-integration-2": "mos_test",
     "tenant-isolation": "mos_iso",
     "contracts": "mos_test",
     "schemas-drift": "mos_test",
@@ -149,7 +152,7 @@ def test_job_ids_are_the_required_checks_per_file(workflows: dict[str, dict[str,
     for name, jobs in PR_FILES.items():
         assert list(workflows[name]["jobs"]) == jobs, name
     assert list(workflows[PUSH_FILE]["jobs"]) == ["gitleaks-main"]
-    assert len(REQUIRED_CHECKS) == 11
+    assert len(REQUIRED_CHECKS) == 12
 
 
 def test_no_path_filters(workflows: dict[str, dict[str, Any]]) -> None:
@@ -442,12 +445,13 @@ def test_config_storage_defaults_match_env_example(repo_root: Path) -> None:
 
 
 def test_api_test_jobs_share_one_shape(workflows: dict[str, dict[str, Any]]) -> None:
-    """The two shards differ only in their make target (and the explanatory comment)."""
-    first, second = (workflows["ci-api.yml"]["jobs"][job] for job in API_TEST_JOBS)
-    assert first["services"] == second["services"]
-    assert first["env"] == second["env"]
-    assert first["steps"][:-1] == second["steps"][:-1]
-    assert [first["steps"][-1], second["steps"][-1]] == [
+    """The shards differ only in their make target (and the explanatory comment)."""
+    first, *others = (workflows["ci-api.yml"]["jobs"][job] for job in API_TEST_JOBS)
+    for other in others:
+        assert first["services"] == other["services"]
+        assert first["env"] == other["env"]
+        assert first["steps"][:-1] == other["steps"][:-1]
+    assert [job["steps"][-1] for job in (first, *others)] == [
         {"run": f"make {job}"} for job in API_TEST_JOBS
     ]
 
