@@ -21,7 +21,7 @@ SHARDS: Final = (1, 2, 3)
 SPLIT_DIRS: Final = ("apps/api/tests/integration/", "apps/api/tests/security/")
 # The share (in percent) of the split folders' files that shard 1 also runs, beside the fast
 # suites, and the bucket where shard 3 starts. With two shards at 50 each took 50 to 75 min.
-SPLIT: Final = 24
+SPLIT: Final = 18
 SPLIT_SECOND: Final = 62
 
 
