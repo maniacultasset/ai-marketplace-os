@@ -75,7 +75,9 @@ The alert's `error_code` says which of three things happened.
 - `ACCOUNT_PERMISSION_DENIED`: Amazon refused to let Kuinn read the account two times, at least one
   hour apart, with nothing answered in between. The brand sees the same task, but the account stays
   `active`, is still read, and the 20 days do not start. Ask the brand to check in Seller Central
-  (Manage Your Apps) that Kuinn still has access, then to reconnect.
+  (Manage Your Apps) that Kuinn still has access, then to reconnect. Many brands at once:
+  Amazon may have taken a permission away from our own app, so check the app's status and roles in
+  the Amazon developer console before asking brands.
 - `invalid_client` or `unauthorized_client`, with `scope=app` and no account: Amazon refused our own
   app, for every brand. Never ask a brand to reconnect. Check the LWA client secret's date and the
   app's status in the Amazon developer console, put a new `AMAZON_CLIENT_SECRET` version in Secret
