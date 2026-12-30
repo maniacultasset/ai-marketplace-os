@@ -375,6 +375,10 @@ async def test_live_then_suppressed_then_restored_is_live_again(
     if action is not None:
         amazon.spapi_enforcement[sku] = {"action": action}
     await _sync(pub, made.listing_id)
+    if mode != "discoverable":
+        assert (
+            timedelta(0) < _gap(pub, made.listing_id) < timedelta(hours=26)
+        )  # read again by itself
 
     amazon.spapi_get[sku] = "buyable"
     amazon.spapi_enforcement.clear()

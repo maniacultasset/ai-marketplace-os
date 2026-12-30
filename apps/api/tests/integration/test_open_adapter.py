@@ -133,6 +133,28 @@ async def test_open_adapter_refresh_rejected_auth_expired(
     assert row == ("needs_reconnect",)
 
 
+@pytest.mark.parametrize("mode", ["expired", "denied"])
+async def test_open_adapter_a_refused_app_is_never_a_refusal_of_the_account(
+    spapi_env: MktWorld, mapi: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Our app password is not accepted, so the token cannot be renewed: the call is one to try
+    again, and the account keeps its state."""
+    from app.adapters.base import MarketplaceUnavailable
+    from app.core.config import get_settings
+
+    account = await connected_account(mapi, spapi_env)
+    monkeypatch.setenv("AMAZON_CLIENT_SECRET", "not-the-secret")
+    get_settings.cache_clear()
+    spapi_env.control.spapi_auth_mode, spapi_env.control.spapi_auth_times = mode, 9
+    adapter = await _open(spapi_env, account["id"])
+    with pytest.raises(MarketplaceUnavailable):
+        await adapter.get_listing("SKU-1")
+    row = spapi_env.conn.execute(
+        "SELECT status FROM marketplace_accounts WHERE id = %s", [account["id"]]
+    ).fetchone()
+    assert row == ("active",)
+
+
 async def test_open_adapter_tokens_never_leak(
     spapi_env: MktWorld, mapi: httpx.AsyncClient, log_lines: Callable[..., LogCapture]
 ) -> None:
