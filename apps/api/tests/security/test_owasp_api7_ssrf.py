@@ -45,8 +45,8 @@ OUTBOUND_CLIENTS = {
     # checked again, follow_redirects=False (tests/unit/test_photo_fetch.py)
     "adapters/photo_fetch/fetcher.py": ("adapters/photo_fetch/fetcher.py", "is_public_address"),
     # v2-1 T7: the catalog import's report document, the pre-signed link getReportDocument names:
-    # https on 443, a host under .amazonaws.com (`REPORT_LINK_POLICY`), every resolved address
-    # public, connected by the checked address, follow_redirects=False and trust_env=False
+    # https on 443, a host under .amazonaws.com or .cloudfront.net (`REPORT_LINK_POLICY`), every
+    # resolved address public, connected by the checked address, follow_redirects=False and trust_env=False
     # (adapters/amazon/reports.py `_request`; tests/unit/test_amazon_reports.py)
     "adapters/amazon/adapter.py": (
         "adapters/amazon/reports.py",
