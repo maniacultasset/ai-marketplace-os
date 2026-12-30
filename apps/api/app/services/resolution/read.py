@@ -485,9 +485,7 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         }
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
         if f.seller_action == "edit_identifier" and f.barcode_kept:
-            stopped = f.status in ("failed", "blocked")
-            text = BARCODE_STOPPED_TEXT if stopped else BARCODE_KEPT_TEXT
-            return {"kind": f.seller_action, "text": text}
+            return {"kind": f.seller_action, "text": BARCODE_STOPPED_TEXT}
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
         if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
@@ -733,14 +731,18 @@ async def _asked_action(
     lanes: Mapping[uuid.UUID, tuple[Lane, Cause]],
     latest: Any,
 ) -> str | None:
-    """`seller_action`, less a barcode the current version corrects and that is not sent yet."""
+    """`seller_action`, less a barcode the current version corrects and that is not sent yet, or
+    one no version carries any more (`_barcode_kept`): a new version is then what goes on."""
     action = seller_action(rows, lanes)
     if action != "edit_identifier" or (
         latest is not None and latest.listing_version_id == listing.current_version_id
     ):
         return action
     version = await uow.listing_versions.current(listing)
-    if version is None or "facts.identifier" not in (version.changed_paths or ()):
+    if version is None or not (
+        "facts.identifier" in (version.changed_paths or ())
+        or await _barcode_kept(uow, listing, rows)
+    ):
         return action
     return seller_action([r for r in rows if ACTION_OF.get(r.error_code) != action], lanes)
 

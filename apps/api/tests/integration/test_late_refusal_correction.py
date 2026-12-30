@@ -220,7 +220,10 @@ async def test_a_listing_stopped_for_its_barcode_goes_on_with_a_new_text(
     _done_at_amazon(amz, made)
     before = amz.writes()
     newer = await edited(api, amz.world, made)
+    step = await _step(api, amz, newer)
+    assert (step["kind"], "Seller Central" in step["text"]) == ("approve", False)
     assert (await _approve(api, amz, newer))["http_status"] == 200
+    assert (await _step(api, amz, newer))["text"] == ""
     await _send(api, amz, newer)
     assert amz.writes() == before + 1
     assert BARCODE[0] not in _patched(amz)
