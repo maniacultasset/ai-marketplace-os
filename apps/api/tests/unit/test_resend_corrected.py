@@ -34,6 +34,7 @@ async def _resent(
     code: str | None = None,
     state: str = "live",
     marketplace: str = "amazon",
+    accepted: frozenset[str] = frozenset(),
 ) -> list[list[str]]:
     listing = SimpleNamespace(
         id=uuid.uuid4(),
@@ -66,12 +67,20 @@ async def _resent(
 
     class Items:
         async def for_listing(self, listing_id: uuid.UUID) -> list[Any]:
-            return [SimpleNamespace()] * items
+            skus = ("FAM", "FAM-S", "FAM-M")[:items]
+            roles = ("parent" if items > 1 else "standalone", "child", "child")
+            return [
+                SimpleNamespace(seller_sku=s, item_role=r)
+                for s, r in zip(skus, roles, strict=False)
+            ]
 
     class Submissions:
         async def listing_has_outcome(self, listing_id: uuid.UUID, outcomes: Any) -> bool:
             assert outcomes == ("partially_accepted",)
             return partial
+
+        async def accepted_skus(self, listing_id: uuid.UUID) -> frozenset[str]:
+            return accepted
 
     async def fact_edit(uow: Any, principal: Any, row: Any, paths: list[str]) -> None:
         made.append(paths)
@@ -172,6 +181,30 @@ async def test_a_barcode_is_left_out_once_the_marketplace_took_the_item(
     assert await _resent(monkeypatch, SMALL, {"identifier"}, SMALL_BARCODE, **seen) == []
     both = await _resent(monkeypatch, SMALL, {"identifier", "mrp"}, SMALL_PRICE, **seen)
     assert both == [["facts.mrp"]]
+
+
+@pytest.mark.parametrize(
+    ("product", "accepted", "made"),
+    [
+        (SMALL, {"FAM", "FAM-M"}, True),
+        (SMALL, {"FAM", "FAM-S"}, False),  # taken: only the other size is missing
+        (STYLE_ROW, {"FAM", "FAM-M"}, True),  # its missing size still takes the style's value
+        (STYLE_ROW, {"FAM", "FAM-S", "FAM-M"}, False),
+    ],
+)
+async def test_the_barcode_of_a_family_is_decided_by_size(
+    monkeypatch: pytest.MonkeyPatch, product: Any, accepted: set[str], made: bool
+) -> None:
+    found = await _resent(
+        monkeypatch,
+        product,
+        {"identifier"},
+        SMALL_BARCODE,
+        items=3,
+        partial=True,
+        accepted=frozenset(accepted),
+    )
+    assert found == ([["facts.identifier"]] if made else [])
 
 
 @pytest.mark.parametrize("changed", ["mrp", "country_of_origin"])

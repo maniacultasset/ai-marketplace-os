@@ -764,7 +764,10 @@ async def _barcode_kept(uow: TenantUnitOfWork, listing: Any, rows: Sequence[Any]
 
     if not any(r.source in ADAPTER_SOURCES and about_barcode(r) for r in rows):
         return False
-    return await keeps_its_barcode(uow, listing)
+    # an open issue has no size: the answers of the sends say which ones it is about, if they know
+    verdicts = await uow.field_results.newest_on(listing.id, "facts.identifier")
+    refused = [sku for sku, status in verdicts.items() if status == "failed"]
+    return await keeps_its_barcode(uow, listing, refused or None)
 
 
 async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:

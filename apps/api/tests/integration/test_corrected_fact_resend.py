@@ -701,6 +701,67 @@ async def test_a_partly_taken_family_says_what_comes_next(
     }
 
 
+@pytest.mark.parametrize("level", ["size", "style"])
+@pytest.mark.parametrize(
+    ("code", "names", "status"), [("100980", BARCODE, "failed"), ("4005008", [], "blocked")]
+)
+async def test_a_size_refused_for_its_barcode_joins_its_family_with_another_one(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    names: list[str],
+    status: str,
+    level: str,
+) -> None:
+    """The other sizes are on Amazon and keep the barcode they have there."""
+    made, kids, refused = await _one_size_refused(api, amz, monkeypatch, code, names, status)
+    writes = amz.writes()
+    url = f"/api/v1/listings/{made.listing_id}/resolution"
+    step = (await api.get(url, headers=amz.world.headers(OWNER))).json()["next_step"]
+    assert "Amazon already has the listing" not in step.get("text", "")
+    if level == "size":
+        fixed = await _correct(api, amz, made, product=kids[refused], **EAN)
+    else:  # the style's exemption reaches only the size that has no barcode
+        _set_barcode(amz.pub, kids[refused], None)
+        fixed = await _correct(api, amz, made, identifier_exemption=True)
+    assert fixed.version_id != made.version_id
+    assert _version(amz, fixed.version_id)["paths"] == ["facts.identifier"]
+    values = await _joins(api, amz, fixed, refused, writes)
+    if level == "size":
+        assert values[BARCODE[0]][0]["value"] == "8901234567890"
+    else:
+        assert BARCODE[0] not in values
+        assert values["supplier_declared_has_product_identifier_exemption"][0]["value"] is True
+    assert _open_errors(amz, made) == []
+
+
+async def test_a_barcode_refused_on_a_size_amazon_has_stays_open_when_another_joins(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Amazon took one size with an error on its barcode and refused another one for its price. A
+    change carries no barcode, so only Seller Central ends the first one."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    sku, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=sku)
+    has, refused = sorted(kids)[0], sorted(kids)[1]
+    for size, code, names in ((has, "100980", BARCODE), (refused, "19038", [])):
+        amz.state.spapi_issues[size] = [
+            {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": names}
+        ]
+    amz.state.spapi_invalid.add(refused)
+    await publish_and_run(api, amz.pub, made)
+    amz.state.spapi_issues.clear()
+    amz.state.spapi_invalid.clear()
+    writes = amz.writes()
+    same = await _correct(api, amz, made, product=kids[has], **EAN)
+    assert same.version_id == made.version_id  # that size keeps the barcode Amazon has
+    fixed = await _correct(api, amz, made, product=kids[refused], selling_price="450.00")
+    assert fixed.version_id != made.version_id
+    await _joins(api, amz, fixed, refused, writes)
+    assert _open_errors(amz, made) == [("facts.identifier", _code_of(amz, made))]
+
+
 def _code_of(amz: AmzWorld, made: Made) -> str:
     return str(
         amz.pub.scalar(

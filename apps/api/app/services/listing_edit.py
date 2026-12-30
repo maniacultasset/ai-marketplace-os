@@ -572,17 +572,30 @@ async def _takes_correction(uow: TenantUnitOfWork, listing: Any, fixes: Collecti
     return version is not None and version.approved_at is not None
 
 
-async def keeps_its_barcode(uow: TenantUnitOfWork, listing: Any) -> bool:
-    """The marketplace took the listing, so no send of it carries a barcode any more."""
+async def keeps_its_barcode(
+    uow: TenantUnitOfWork, listing: Any, skus: Collection[str] | None = None
+) -> bool:
+    """The marketplace took the listing, so no send of it carries a barcode any more. A family
+    whose missing sizes a later send makes (`adds_sizes`) is asked by size: `skus`, or None for a
+    value of the style, which is still sent as long as one size was never taken."""
+    if adds_sizes(listing.marketplace):
+        items = await uow.listing_items.for_listing(listing.id)
+        if len(items) > 1:
+            asked = {i.seller_sku for i in items if i.item_role != "parent"}
+            taken = await uow.submissions.accepted_skus(listing.id)
+            return (asked if skus is None else set(skus)) <= taken
     return listing.published_version_id is not None or await uow.submissions.listing_has_outcome(
         listing.id, ("partially_accepted",)
     )
 
 
-async def _carried(uow: TenantUnitOfWork, listing: Any, facts: Sequence[str]) -> list[str]:
-    """The corrected facts the next send of `listing` carries: a barcode only while the
-    marketplace took nothing of it, as an update of an item it has never sends one."""
-    if "identifier" in facts and await keeps_its_barcode(uow, listing):
+async def _carried(
+    uow: TenantUnitOfWork, listing: Any, facts: Sequence[str], product: Any
+) -> list[str]:
+    """The corrected facts of `product` the next send of `listing` carries: a barcode only while
+    the marketplace took nothing of it, as an update of an item it has never sends one."""
+    size = None if product.parent_product_id is None else (product.sku,)
+    if "identifier" in facts and await keeps_its_barcode(uow, listing, size):
         return [key for key in facts if key != "identifier"]
     return list(facts)
 
@@ -616,7 +629,7 @@ async def resend_corrected(
     for listing in await uow.listings.for_product_for_update(owner):
         if listing.id not in waiting or not await _takes_correction(uow, listing, fixes):
             continue
-        carried = await _carried(uow, listing, facts)
+        carried = await _carried(uow, listing, facts, product)
         own = frozenset[str]().union(*(CORRECTABLE[key] for key in carried))
         if listing.status == "blocked" and not _stopped_later(listing):
             # only another barcode takes that step away
