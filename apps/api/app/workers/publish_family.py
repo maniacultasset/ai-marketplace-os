@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -29,7 +29,7 @@ from mkos_schemas.enums import ItemMarketplaceState
 from mkos_schemas.errors import ErrorItem
 from mkos_schemas.publish import FieldResult, ItemResult
 
-from app.adapters.base import MAX_ATTEMPTS, AdapterItem, AdapterListing
+from app.adapters.base import MAX_ATTEMPTS, AdapterItem, AdapterListing, ListingNotFound
 from app.adapters.family import (
     CLOSED_MESSAGE,
     LAST_SEND_STEP,
@@ -152,14 +152,17 @@ class FamilySteps:
         look: Callable[[str], Awaitable[bool]],
         check: Callable[[str], Awaitable[None]],
         kept: Mapping[str, ItemAnswer] | None = None,
+        gone: Collection[str] = (),
     ) -> None:
         """`paths`: every path each item answers for, a whole one too. `look`: whether the
         marketplace has a SKU now; it raises when it has one that is not Kuinn's. `check`: the
         rule of a SKU never sent, asked again; it raises.
-        `kept`: what earlier runs of this send left, by SKU."""
+        `kept`: what earlier runs of this send left, by SKU. `gone`: the changed items a read just
+        before this send did not find: they are told as not found, and never written."""
         self._ctx, self._user, self._send = ctx, user_id, send_id
         self._hold, self.look, self._check = hold, look, check
         self._name, self._began, self._now = name, began, clock()
+        self._gone = frozenset(gone)
         self._attempt = item.attempt
         self._units = {u.seller_sku: u for u in item.units() if u.seller_sku in plan}
         self._paths = {sku: tuple(paths[sku]) for sku in self._units}
@@ -186,6 +189,8 @@ class FamilySteps:
 
     async def before(self, seller_sku: str) -> ItemResult | Step:
         self._in_time()
+        if seller_sku in self._gone:
+            raise ListingNotFound(seller_sku)
         if seller_sku in self.later:
             if await self.look(seller_sku):
                 return await self.found(seller_sku)

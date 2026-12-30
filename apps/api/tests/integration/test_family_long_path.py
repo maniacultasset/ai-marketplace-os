@@ -185,7 +185,6 @@ async def test_the_whole_life_of_a_family(
 
     # the price of one size is changed at the marketplace
     changed = one.sizes[0]
-    ours = _price(amz, changed)["value_with_tax"]
     _price(amz, changed)["value_with_tax"] = 555.0
     await _sync(amz.pub, listing)
     assert _is(amz, one.made) == ("published", None, "live")
@@ -201,10 +200,11 @@ async def test_the_whole_life_of_a_family(
     assert line.count("PATCH") == one.once() and line.count() == {}
     assert _outcomes(amz, one.made)[-1] == (1, "update", "accepted", None)
     assert _is(amz, one.made)[0] == "published"
-    # U1: an update carries Kuinn's price too, so the one set at the marketplace is gone
-    assert _price(amz, changed)["value_with_tax"] == ours
+    # an update carries what changed in Kuinn, so the price set at the marketplace stays
+    assert _price(amz, changed)["value_with_tax"] == 555.0
     await _sync(amz.pub, listing)
-    assert await _against(api, amz, one) == {sku: {} for sku in one.sizes}
+    kept = {sku: price if sku == changed else {} for sku in one.sizes}
+    assert await _against(api, amz, one) == kept
 
     # a size is added: made once, beside a change of the others
     line.asked.clear()
@@ -228,7 +228,8 @@ async def test_the_whole_life_of_a_family(
     await _sync(amz.pub, listing)
     assert _is(amz, one.made) == ("published", None, "live")
     assert await _step(api, amz, one.made) == LIVE
-    assert await _against(api, amz, one) == {sku: {} for sku in one.sizes}
+    assert _price(amz, changed)["value_with_tax"] == 555.0
+    assert await _against(api, amz, one) == {**kept, added: {}}
     assert _alerts(amz.pub, listing) == []
 
 

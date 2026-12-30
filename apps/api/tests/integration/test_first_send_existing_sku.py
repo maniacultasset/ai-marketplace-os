@@ -580,7 +580,7 @@ async def test_a_job_lost_after_its_send_is_counted_once(
 
 
 @pytest.mark.parametrize("how", ["answered", "found by a read", "refused by a later read"])
-async def test_our_own_listing_is_changed_with_no_read(
+async def test_our_own_listing_is_read_once_and_changed(
     api: httpx.AsyncClient, amz: AmzWorld, wire: Wire, how: str
 ) -> None:
     """Accepted once is ours for good, however the accept was learned and whatever the item reads
@@ -601,7 +601,7 @@ async def test_our_own_listing_is_changed_with_no_read(
     calls = len(amz.state.calls)
     newer = await _new_version(amz.pub, made)
     await _send(api, amz, newer)
-    assert [c["method"] for c in amz.state.calls[calls:]] == ["PATCH"]
+    assert [c["method"] for c in amz.state.calls[calls:]] == ["GET", "PATCH"]
     first = "rejected" if how == "refused by a later read" else "superseded"
     assert [one[2] for one in _outcomes(amz, made)] == [first, "accepted"]
 
@@ -615,7 +615,8 @@ async def test_a_size_refused_at_first_is_not_taken_from_the_seller_later(
     old: bool,
 ) -> None:
     """One size is refused at the first send. If the seller then makes that SKU, a later send
-    writes nothing; if not, the later send makes it, beside the changes of the others."""
+    writes nothing; if not, the later send makes it, and writes no other one: nothing of them
+    changed."""
     parent, kids = _family(amz.pub)
     made = await approved(amz.pub, sku=parent)
     refused = sorted(kids)[1]
@@ -638,7 +639,7 @@ async def test_a_size_refused_at_first_is_not_taken_from_the_seller_later(
         assert _title(amz, refused) == OLD_TITLE
     else:
         assert _outcomes(amz, made)[-1][1:3] == ("patch", "accepted")
-        assert amz.writes() == writes + 5
+        assert amz.writes() == writes + 1
 
 
 async def _adopted_edit(api: httpx.AsyncClient, amz: AmzWorld, wire: Wire) -> tuple[Made, str, int]:
