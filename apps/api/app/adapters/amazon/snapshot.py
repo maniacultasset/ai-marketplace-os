@@ -318,19 +318,21 @@ def _over(value: Any) -> bool:
     return (day if day.tzinfo else day.replace(tzinfo=UTC)) <= datetime.now(UTC)
 
 
-def judged_severity(severity: Any, exemption: str | None) -> Any:
+def judged_severity(severity: Any, actions: Sequence[str], exemption: str | None) -> Any:
     """How Kuinn judges an issue: an ERROR Amazon exempts the listing from is advice, a WARNING
     ("exempted from the listed enforcement actions", getListingsItem reference, `IssueExemption`).
-    Any other severity is as Amazon gave it."""
+    With no action listed there is nothing it is exempt from: it stays an ERROR. Any other
+    severity is as Amazon gave it."""
     error = isinstance(severity, str) and severity.upper() == "ERROR"
-    return "WARNING" if error and exemption in EXEMPTIONS else severity
+    exempt = exemption in EXEMPTIONS and any(a.strip() for a in actions)
+    return "WARNING" if error and exempt else severity
 
 
 def judged(issue: Any) -> Any:
     """A reply's issue with its `judged_severity`."""
     if not isinstance(issue, Mapping):
         return issue
-    return {**issue, "severity": judged_severity(issue.get("severity"), _enforcement(issue)[1])}
+    return {**issue, "severity": judged_severity(issue.get("severity"), *_enforcement(issue))}
 
 
 def _signal(issues: Sequence[Mapping[str, Any]], statuses: tuple[str, ...]) -> SuppressedSignal | None:  # fmt: skip

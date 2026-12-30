@@ -12,6 +12,8 @@ and the tasks commit together with the job's final row, or not at all:
    found by reading back answers no item, so an earlier refusal of one is cleared (`_items`);
 4. the adapter issues of the listing, closing only open ones on the fields this attempt sent
    (`sync_issues(..., scope_fields=sent)`, DATABASE.md:1330-1333);
+   A barcode changed since the marketplace accepted the item, which no update carries, is one
+   open warning at `facts.identifier` (`ctx.unsent`) until a later update finds it settled;
 5. the listing event with its columns in one UPDATE (`ck_published`): an accept sets
    `published_version_id`, the publish times, `marketplace_state = processing` ("Submitted"),
    `next_sync_at = now() + 2 min` and `sync_poll_count = 0`; a partial also schedules the sync
@@ -29,7 +31,11 @@ approval voided) after the Rules Engine re-check; nothing was sent.
 `job.status`, never on `outcome` (None on every path but success). A job that ended `failed`,
 `dead_letter` or `cancelled` while its listing is still `publishing` and it is the listing's
 newest publish job moves the listing to `failed/publish_failed` (a pending submission stays
-`pending`: the next publish reads before it retries, CP1 (c)).
+`pending`: the next publish reads before it retries, CP1 (c)). After a first send with no answer
+it plans two looks at the marketplace, 5 and 15 minutes later (`READ_AGAIN`), on the columns and
+the job of the status sync. A look that finds every SKU (`after_look`) enqueues a publish job that
+only reads (`trigger = "read"`), as only a publish job can settle the send; with none found twice
+the listing stays as it is, for a person. An update is not looked for: its item was there before.
 """
 
 from __future__ import annotations
@@ -44,8 +50,12 @@ from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorClass, ErrorSource, JobKind
 from mkos_schemas.errors import ErrorItem, ErrorReport
 
+from app.core.config import get_settings
+from app.core.errors import DomainError
+from app.core.flags import publish_enabled
 from app.core.logging import get_logger
 from app.db.models.ops import JobRun
+from app.repositories.jobs import EnqueueSpec
 from app.repositories.listings import DbNow, JobActor, ListingRepository
 from app.repositories.submissions import NewFieldResult
 from app.repositories.uow import TenantUnitOfWork, repositories_on
@@ -53,12 +63,17 @@ from app.services.auto_fix.text import has_own_step, marketplace_step
 from app.services.issues import adapter_source, issue_items, sync_issues
 from app.services.listing_health.fixes import on_published as on_fix_published
 from app.services.publish_ledger import Decision, item_class
+from app.workers.payloads import PublishJobPayload, dump
 from app.workers.registry import Outcome
 
 log = get_logger(__name__)
 
 FIRST_POLL: Final = timedelta(minutes=2)
+READ_AGAIN: Final = (timedelta(minutes=5), timedelta(minutes=10))
+"""The gaps to the two looks after a first send with no answer: 5 and 15 minutes after it."""
 ENDED: Final = frozenset({"failed", "dead_letter", "cancelled"})
+BARCODE_PATH: Final = "facts.identifier"
+UNSENT_KEYS_LIKE: Final = f"%{BARCODE_PATH}|{ErrorCode.SUBMISSION_NOT_APPLIED.value}|%"
 AGGREGATE_ORDER: Final = ("processing", "pending_review", "rejected", "inactive")
 _TASKS: Final[Mapping[str, tuple[str, str, str]]] = {
     "marketplace_error_review": (
@@ -97,6 +112,10 @@ class AttemptCtx:
     keeps `marketplace_sku` NULL; its children carry their own SKUs (DATABASE.md:754-755)."""
     stale_repairs: tuple[uuid.UUID, ...] = ()
     """SI11 (T10): repairs whose seller value changed since; retired `source_changed` here."""
+    unsent: tuple[ErrorItem, ...] | None = None
+    """The barcode changes an accepted update did not carry, as warnings; None: not looked at."""
+    create: bool = False
+    """The whole item goes out new, so its acceptance is an answer about the barcode too."""
 
 
 def _aggregate(states: Sequence[str]) -> str:
@@ -150,7 +169,13 @@ async def _field_rows(
             listing_item_id=item_ids[r.seller_sku],
             field=r.field,
             status=r.status,
-            error_json=None if r.error is None else r.error.model_dump(mode="json"),
+            # a field taken with a warning has an error in the answer and none in its row
+            # (`ck_publish_field_results_error_json`): the next status read tells the warning
+            error_json=(
+                r.error.model_dump(mode="json")
+                if r.status == "failed" and r.error is not None
+                else None
+            ),
             marketplace_code=None if r.error is None else r.error.raw_code,
         )
         for r in decision.field_rows
@@ -200,8 +225,11 @@ async def _open_task(
 
 def _scope(ctx: AttemptCtx, decision: Decision) -> list[str]:
     """The fields this attempt answered for: the sent paths, the listing-level answer, and any
-    field the report names (a whole-call failure is reported on `listing`)."""
+    field the report names (a whole-call failure is reported on `listing`). An update never
+    carries a barcode, so only an accepted create ends an earlier refusal of it."""
     named = {e.field for e in (decision.report.errors if decision.report else [])}
+    if ctx.create and decision.outcome == "accepted":
+        named.add(BARCODE_PATH)
     return sorted({*ctx.sent_paths, "listing", *named})
 
 
@@ -254,6 +282,20 @@ async def apply_decision(uow: TenantUnitOfWork, ctx: AttemptCtx, decision: Decis
         job_id=ctx.job_id,
         critical_keys=await uow.product_facts.critical_keys(),
     )
+    if ctx.unsent is not None and decision.outcome in ("accepted", "partially_accepted"):
+        # apart from the marketplace's own answer: only an earlier one of these closes
+        await sync_issues(
+            uow,
+            listing,
+            source,
+            ErrorReport(status="passed", errors=list(ctx.unsent)),
+            run_id=None,
+            cause="publish",
+            version_id=ctx.version_id,
+            job_id=ctx.job_id,
+            critical_keys=await uow.product_facts.critical_keys(),
+            close_like=UNSENT_KEYS_LIKE,
+        )
     await _move(uow, ctx, listing, decision, states)
     if decision.outcome == "accepted":  # v2-5 T27 (CD6): a fix is published only when accepted
         await on_fix_published(uow, ctx.listing_id, ctx.version_id)
@@ -381,16 +423,19 @@ def refusal_report(code: ErrorCode, field: str, message: str, attempt: int = 1) 
 
 async def on_publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     """The publish terminal hook: the S21 move of a job that ended without a verdict, then SI11's
-    resolution entry (T13) for a listing the attempt left `failed` (in its own savepoint)."""
+    resolution entry (T13) for a listing the attempt left `failed` (in its own savepoint), and
+    the questions whose last issue the attempt closed."""
     await _publish_terminal(session, job, outcome)
     if job.listing_id is None:
         return
+    from app.services.issue_questions import close_settled_questions
     from app.services.resolution.run import resolve
 
     uow = repositories_on(session, job.tenant_id)
     listing = await uow.listings.get(job.listing_id)
     if listing is not None and listing.status == "failed":
         await resolve(uow, listing, entry="submission", job=job)
+    await close_settled_questions(uow, job.listing_id)
 
 
 async def _publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) -> None:
@@ -410,7 +455,77 @@ async def _publish_terminal(session: Any, job: JobRun, outcome: Outcome | None) 
         reason="publish_failed",
         actor=JobActor(job.id),
     )
+    uow = repositories_on(session, job.tenant_id)
+    if await unanswered(uow, listing) is not None:
+        only_read = (job.payload_json or {}).get("trigger") == "read"
+        await plan_look(uow, listing, listing.sync_poll_count if only_read else 0)
     log.info("publish.listing_failed", job_run_id=str(job.id), job_status=job.status)
+
+
+async def unanswered(uow: TenantUnitOfWork, listing: Any) -> Any | None:
+    """The open row of a first send (`create`) of the approved version that went out and had no
+    answer, or None."""
+    row = await uow.submissions.open_for_listing(listing.id)
+    if (
+        row is None
+        or row.outcome != "pending"
+        or row.operation != "create"
+        or row.sent_at is None
+        or row.listing_version_id != listing.approved_version_id
+        or listing.approved_version_id != listing.current_version_id
+    ):
+        return None
+    return row
+
+
+async def plan_look(uow: TenantUnitOfWork, listing: Any, made: int) -> None:
+    """The next look after `made` of them (`READ_AGAIN`); none after the last."""
+    gap = READ_AGAIN[made] if made < len(READ_AGAIN) else None
+    await uow.listings.set_columns(
+        listing.id, sync_poll_count=made, next_sync_at=None if gap is None else DbNow(gap)
+    )
+
+
+async def after_look(
+    uow: TenantUnitOfWork, job_id: uuid.UUID, listing: Any, *, found: bool
+) -> uuid.UUID | None:
+    """One look at a send with no answer is over (the caller holds the listing's lock and checked
+    `unanswered`): the next one is planned and, when every SKU was `found`, the job that settles
+    the send by reading is enqueued for the member who asked for it. Returns that job's id."""
+    row = await unanswered(uow, listing)
+    made = min(listing.sync_poll_count + 1, len(READ_AGAIN))
+    await plan_look(uow, listing, made)
+    if row is None or not found or not publish_enabled(listing.marketplace, get_settings()):
+        return None
+    owner = await uow.job_runs.get_by_id(row.job_id)
+    if owner is None or owner.created_by is None:
+        return None
+    payload = PublishJobPayload(
+        listing_id=listing.id, listing_version_id=row.listing_version_id, trigger="read"
+    )
+    spec = EnqueueSpec(
+        kind=JobKind.LISTING_PUBLISH,
+        entity_type="listing",
+        entity_id=listing.id,
+        listing_id=listing.id,
+        created_by=owner.created_by,
+        payload=dump(payload),
+    )
+    try:
+        async with uow.session.begin_nested():
+            enqueued = await uow.job_runs.enqueue(spec)
+            await uow.listings.move(
+                listing, to="publishing", event="auto_resubmit", actor=JobActor(job_id)
+            )
+    except DomainError as exc:  # another job has the listing, or a refusal stands: a person's step
+        log.info(
+            "publish.look_not_settled", listing_id=str(listing.id), error_class=type(exc).__name__
+        )
+        return None
+    log.info(
+        "publish.look_found", listing_id=str(listing.id), job_run_id=str(enqueued.job.id), look=made
+    )
+    return enqueued.job.id
 
 
 async def on_publish_requeue(session: Any, old: JobRun, new: JobRun) -> None:

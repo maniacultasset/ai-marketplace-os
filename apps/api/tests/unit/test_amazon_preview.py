@@ -254,6 +254,126 @@ async def test_preview_sends_no_image_and_drops_image_issues(fake: Any) -> None:
     await adapter.aclose()
 
 
+@pytest.mark.parametrize(("verdict", "status"), [("VALID", "clean"), ("INVALID", "issues")])
+async def test_preview_judges_an_exempt_error_by_the_verdict(
+    fake: Any, verdict: str, status: str
+) -> None:
+    """An error Amazon exempts the listing from is advice beside VALID; INVALID stays refused."""
+    sent = _no_images(amazon_item())
+    issue = {
+        "code": "99300",
+        "message": "Bad colour.",
+        "severity": "ERROR",
+        "attributeNames": ["color"],
+        "categories": ["INVALID_ATTRIBUTE"],
+        "enforcements": {
+            "actions": [{"action": "ATTRIBUTE_SUPPRESSED"}],
+            "exemption": {"status": "EXEMPT"},
+        },
+    }
+    transport = Recorder({"sku": sent.seller_sku, "status": verdict, "issues": [issue]})
+    adapter = amazon_adapter(fake, rows=seed_error_rows(), transport=transport)
+    result = await adapter.preview_remote(sent)
+    assert result.status == status
+    fields = [e.field for e in result.errors]
+    assert fields == ([] if status == "clean" else ["attributes.color"])
+    await adapter.aclose()
+
+
+class Replies(httpx.AsyncBaseTransport):
+    """Answers each request with the next SP-API reply."""
+
+    def __init__(self, *replies: dict[str, Any]) -> None:
+        self.replies = list(replies)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=self.replies.pop(0))
+
+
+def _verdict(verdict: str, *issues: dict[str, Any]) -> dict[str, Any]:
+    return {"sku": "x", "status": verdict, "issues": list(issues)}
+
+
+NO_PHOTO = {
+    "code": "99310",
+    "message": "Main image missing.",
+    "severity": "ERROR",
+    "attributeNames": [c.MAIN_IMAGE],
+    "categories": ["MISSING_IMAGE"],
+}
+BAD_COLOUR = {**NO_PHOTO, "attributeNames": ["color"], "categories": ["INVALID_ATTRIBUTE"]}
+PHOTO_AND_COLOUR = {**BAD_COLOUR, "attributeNames": [c.MAIN_IMAGE, "color"]}
+
+
+@pytest.mark.parametrize(
+    ("issues", "status"),
+    [
+        ([NO_PHOTO], "clean"),
+        ([{k: v for k, v in NO_PHOTO.items() if k != "attributeNames"}], "clean"),
+        ([NO_PHOTO, {**BAD_COLOUR, "severity": "WARNING"}], "clean"),
+        ([NO_PHOTO, BAD_COLOUR], "issues"),
+        # a photo warning is no reason to refuse, so nobody knows why it is INVALID
+        ([{**NO_PHOTO, "severity": "WARNING"}], "issues"),
+        ([{**NO_PHOTO, "attributeNames": [c.MAIN_IMAGE, "color"]}], "issues"),
+        ([NO_PHOTO, PHOTO_AND_COLOUR], "issues"),
+        ([NO_PHOTO, {k: v for k, v in PHOTO_AND_COLOUR.items() if k != "severity"}], "issues"),
+        ([NO_PHOTO, {**PHOTO_AND_COLOUR, "severity": "WARNING"}], "clean"),
+        ([], "issues"),
+    ],
+    ids=[
+        "photo",
+        "photo, no name",
+        "photo and advice",
+        "photo and colour",
+        "advice",
+        "one error on both",
+        "photo, and one error on both",
+        "photo, and one on both with no severity",
+        "photo, and advice on both",
+        "nothing",
+    ],
+)
+async def test_preview_invalid_only_for_the_photo_is_clean(
+    fake: Any, issues: list[dict[str, Any]], status: str
+) -> None:
+    """The dry run sends no photo. GUESS: that Amazon then answers INVALID for the photo alone."""
+    transport = Replies(_verdict("INVALID", *issues))
+    adapter = amazon_adapter(fake, rows=seed_error_rows(), transport=transport)
+    result = await adapter.preview_remote(_no_images(amazon_item()))
+    assert (result.status, bool(result.errors)) == (status, status == "issues")
+    assert list(result.per_sku.values()) == ["INVALID"]  # what Amazon said is kept
+    await adapter.aclose()
+
+
+async def test_preview_an_unnamed_error_in_more_than_the_photo_group_is_shown(fake: Any) -> None:
+    """GUESS: that Amazon puts one issue in both groups. Its own words reach the seller."""
+    issue = {
+        "code": "99301",
+        "message": "You are not approved to list this item.",
+        "severity": "ERROR",
+        "categories": ["MISSING_IMAGE", "QUALIFICATION_REQUIRED"],
+    }
+    transport = Replies(_verdict("INVALID", NO_PHOTO, issue))
+    adapter = amazon_adapter(fake, rows=seed_error_rows(), transport=transport)
+    result = await adapter.preview_remote(_no_images(amazon_item()))
+    assert result.status == "issues"
+    assert any("not approved" in e.model_dump_json() for e in result.errors)
+    await adapter.aclose()
+
+
+async def test_preview_one_size_refused_without_a_reason_is_not_clean(fake: Any) -> None:
+    family = _no_images(amazon_family())
+    count = len(list(family.units()))
+    transport = Replies(
+        *[_verdict("INVALID", NO_PHOTO)] * (count - 1),
+        _verdict("INVALID"),
+    )
+    adapter = amazon_adapter(fake, rows=seed_error_rows(), transport=transport)
+    result = await adapter.preview_remote(family)
+    assert result.status == "issues" and [e.field for e in result.errors] == ["listing"]
+    await adapter.aclose()
+
+
 # ---- the view and the setting ----
 
 

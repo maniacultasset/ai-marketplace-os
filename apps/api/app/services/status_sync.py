@@ -3,7 +3,7 @@ invariant 9). No I/O.
 
 - `next_slot(count)`: the gap to the next counted poll after `count` polls: the DATABASE.md:770
   schedule (+2 m, +10 m, +30 m, +1 h, +3 h, +6 h, +12 h, +24 h, +72 h after the accept) as gaps;
-  None after the 9th (exhausted). A live listing is polled once a day, uncounted.
+  None after the 9th (once a day from then on). A live listing is polled once a day, uncounted.
 - `aggregate(states)`: the listing's `marketplace_state` from its non-parent items (:756): all live
   → live; ≥ 1 live → partially_live; else the first of processing, pending_review, rejected,
   inactive; all removed → removed; else not_submitted (a published listing never reads
@@ -18,14 +18,15 @@ invariant 9). No I/O.
   `blocked/marketplace_action_required` (an open submission `error MARKETPLACE_UNCONFIRMED`),
   except SI9 B3: every non-parent item `inactive` and read `not_buyable` (on the marketplace, no
   offer or stock) stays `published/inactive` with the submission still `accepted`, polled on the
-  bounded gaps, then daily and uncounted (never `sync_exhausted`). V2 T44: a `published` listing's
+  bounded gaps, then daily and uncounted. V2 T44: a `published` listing's
   item the marketplace does not sell because a field has an ERROR issue (`field_error`) is
   `inactive` too, with or without a product page, and takes that same path: the seller acts next
   and Kuinn keeps reading. In a family that holds unless a child is live or still waiting; beside
   a rejected, inactive or removed child it neither stops the reads nor starts a resend (such a
   family waited before);
-  still processing → a counted poll, the 9th → `sync_exhausted` (blocked, submission
-  `error MARKETPLACE_UNCONFIRMED`, `next_sync_at` NULL). On `failed/publish_partial` (D7) only the
+  still processing → a counted poll, and after the 9th one a day: the listing stays published and
+  its submission accepted, for as long as the marketplace says nothing against it. On
+  `failed/publish_partial` (D7) only the
   items and `marketplace_state` change, polled on the same bounded schedule; a field error stays
   `processing` there, since a new marketplace state would allow the refused version again
   (`publish_rules.choose_justification`). Anything else (a
@@ -95,7 +96,7 @@ ORDER: Final = ("processing", "pending_review", "rejected", "inactive")
 WAITING: Final = frozenset({"processing", "pending_review"})
 ON_SALE: Final = frozenset({"live", "partially_live"})
 
-Event = Literal["sync", "marketplace_rejected", "marketplace_action_required", "sync_exhausted"]
+Event = Literal["sync", "marketplace_rejected", "marketplace_action_required"]
 SubmissionTo = Literal["live", "rejected", "error"]
 
 
@@ -256,7 +257,8 @@ def _decide(
         if agg in ("live", "partially_live"):
             return SyncDecision(items, agg, poll_count=poll_count, next_in=DAILY, stamp_live=True)
         count = min(poll_count + 1, MAX_POLLS)
-        return SyncDecision(items, agg, counted=True, poll_count=count, next_in=next_slot(count))
+        next_in = next_slot(count) or DAILY
+        return SyncDecision(items, agg, counted=True, poll_count=count, next_in=next_in)
     if agg in ("live", "partially_live"):
         return SyncDecision(
             items,
@@ -301,29 +303,18 @@ def _decide(
             reason="marketplace_action_required",
             submission_to="error" if submission_open else None,
         )
-    # still waiting (processing / pending_review / never seen): a counted poll
+    # still waiting (processing / pending_review / never seen): a counted poll, then a daily one.
+    # Nothing was refused, so the listing stays published and its send accepted
     agg = agg if agg in WAITING else "processing"
     # clamped: a not-buyable or live listing may already sit at 9 (the 0..9 CHECK)
     count = min(poll_count + 1, MAX_POLLS)
-    if count >= MAX_POLLS:
-        return SyncDecision(
-            items,
-            agg,
-            event="sync_exhausted",
-            listing_to="blocked",
-            reason="marketplace_action_required",
-            counted=True,
-            poll_count=count,
-            next_in=None,
-            submission_to="error" if submission_open else None,
-        )
     return SyncDecision(
         items,
         agg,
         event="sync" if agg != current_state else None,
         counted=True,
         poll_count=count,
-        next_in=next_slot(count),
+        next_in=next_slot(count) or DAILY,
     )
 
 
@@ -341,7 +332,7 @@ def _needs_permission(reads: Sequence[ItemRead]) -> bool:
 
 def _not_buyable(items: Mapping[str, str], current_state: str, poll_count: int) -> SyncDecision:
     """SI9 B3 (D3), V2 T44: published and re-checked. The bounded counted polls first (the offer
-    or the fix may be on its way), then a daily uncounted poll, never `sync_exhausted`; the poll
+    or the fix may be on its way), then a daily uncounted poll; the poll
     count stays within the 0..9 CHECK."""
     if poll_count < MAX_POLLS:
         count, counted = poll_count + 1, True

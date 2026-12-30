@@ -227,6 +227,7 @@ async def sync_issues(
     listing_item_ids: Mapping[str, uuid.UUID] | None = None,
     close: bool = True,
     channel: Channel = "live",
+    close_like: str | None = None,
 ) -> SyncResult:
     """Steps 1-3 (module docstring). SI4 A17: `listing_item_ids` (dedupe key → the SKU's
     `listing_items` id) is set on a new row only (the key keeps today's shape); `close=False`
@@ -259,6 +260,7 @@ async def sync_issues(
         close=close,
         scope_fields=scope_fields,
         channel=channel,
+        close_like=close_like,
     )
     return result
 

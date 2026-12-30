@@ -164,15 +164,23 @@ def test_status_sync_decision_unseen_stays_processing() -> None:
     assert d.marketplace_state == "processing" and d.listing_to is None
 
 
-def test_status_sync_decision_ninth_processing_exhausted() -> None:
-    d = _decide([ItemRead("A", "processing")], polls=MAX_POLLS - 1)
-    assert (d.event, d.listing_to, d.reason, d.next_in, d.submission_to) == (
-        "sync_exhausted",
-        "blocked",
-        "marketplace_action_required",
-        None,
-        "error",
+@pytest.mark.parametrize("state", ["processing", "pending_review", None])
+@pytest.mark.parametrize("polls", [MAX_POLLS - 1, MAX_POLLS])
+def test_status_sync_decision_ninth_wait_is_read_once_a_day(state: Any, polls: int) -> None:
+    """Amazon said nothing against it, so nothing is asked and the send stays accepted."""
+    d = _decide([ItemRead("A", state)], current=state or "processing", polls=polls)
+    assert (d.event, d.listing_to, d.reason, d.submission_to) == (None, None, None, None)
+    assert (d.marketplace_state, d.poll_count, d.next_in) == (
+        state or "processing",
+        MAX_POLLS,
+        DAILY,
     )
+
+
+def test_status_sync_decision_a_late_live_read_makes_it_live() -> None:
+    d = _decide([ItemRead("A", "live")], current="processing", polls=MAX_POLLS)
+    assert (d.event, d.marketplace_state, d.submission_to) == ("sync", "live", "live")
+    assert (d.stamp_live, d.next_in) == (True, DAILY)
 
 
 def test_status_sync_decision_live_daily_uncounted() -> None:
@@ -301,19 +309,19 @@ def test_plain_inactive_or_removed_still_blocks(read: ItemRead) -> None:
 
 
 @pytest.mark.parametrize("current", ["inactive", "live"])
-def test_waiting_read_after_nine_polls_exhausts_within_check(current: str) -> None:
+def test_waiting_read_after_nine_polls_waits_within_check(current: str) -> None:
     # a not-buyable (or later live) listing parked at 9 that then reads processing
     d = _decide(
         [ItemRead("S1", "processing")], current=current, polls=MAX_POLLS, previous={"S1": current}
     )
-    assert (d.event, d.listing_to, d.poll_count) == ("sync_exhausted", "blocked", MAX_POLLS)
+    assert (d.event, d.listing_to, d.poll_count, d.next_in) == ("sync", None, MAX_POLLS, DAILY)
 
 
 def test_partial_after_nine_polls_stays_within_check() -> None:
     d = _decide(
         [ItemRead("S1", "processing")], status="failed", reason="publish_partial", polls=MAX_POLLS
     )
-    assert d.poll_count <= MAX_POLLS
+    assert (d.poll_count, d.next_in) == (MAX_POLLS, DAILY)
 
 
 def test_daily_slot_is_spread_over_an_hour() -> None:
@@ -562,6 +570,8 @@ async def test_a_not_found_read_closes_no_amazon_row(
     monkeypatch: pytest.MonkeyPatch, states: list[str | None], closes: bool
 ) -> None:
     asked: list[bool] = []
+    barcode = SimpleNamespace(id=uuid.uuid4(), field_path="facts.identifier", dedupe_key="b")
+    ended: list[Any] = []
 
     async def issues(*args: Any, close: bool) -> None:
         asked.append(close)
@@ -601,6 +611,13 @@ async def test_a_not_found_read_closes_no_amazon_row(
         async def move(self, *args: Any, **kw: Any) -> None:
             return None
 
+        async def open_errors(self, *args: Any, **kw: Any) -> list[Any]:
+            return [barcode]
+
+        async def close_open(self, issue_id: Any, resolution: str) -> bool:
+            ended.append((issue_id, resolution))
+            return True
+
     repo = _Repo()
     uow: Any = SimpleNamespace(
         listings=repo, listing_items=repo, submissions=repo, listing_issues=repo
@@ -608,6 +625,7 @@ async def test_a_not_found_read_closes_no_amazon_row(
     reads = [ItemRead(f"S{i}", state) for i, state in enumerate(states)]
     await sso.apply_sync(uow, uuid.uuid4(), listing.id, reads)
     assert asked == [closes]
+    assert ended == ([(barcode.id, "marketplace_cleared")] if closes else [])
 
 
 # ---- a live listing the marketplace does not find is looked for twice before it stops ----
@@ -733,18 +751,15 @@ def test_the_last_size_to_go_missing_is_as_before() -> None:
         "current": "partially_live",
         "missing_for": {"S": timedelta(days=1)},
     }
-    d = _decide(_family(S=None, M=None), polls=2, **ask)
-    assert (d.marketplace_state, d.items["S"], d.items["M"]) == (
-        "processing",
-        "processing",
-        "removed",
-    )
-    assert (d.listing_to, d.counted, d.poll_count) == (None, True, 3)
-    _held(
-        _decide(_family(S=None, M=None), polls=MAX_POLLS, **ask),
-        current="partially_live",
-        polls=MAX_POLLS,
-    )
+    for polls, count in ((2, 3), (MAX_POLLS, MAX_POLLS)):
+        d = _decide(_family(S=None, M=None), polls=polls, **ask)
+        assert (d.marketplace_state, d.items["S"], d.items["M"]) == (
+            "processing",
+            "processing",
+            "removed",
+        )
+        assert (d.listing_to, d.counted, d.poll_count) == (None, True, count)
+        assert d.submission_to is None
 
 
 def test_one_size_found_at_the_second_look_keeps_the_listing() -> None:
@@ -804,17 +819,14 @@ def test_every_size_missing_at_the_second_look_ends_removed_soon(other: str) -> 
 
 
 def test_a_size_still_worked_on_never_stops_by_one_miss() -> None:
-    """A listing parked at nine polls: the counted poll would end it at once."""
+    """The counted reads go on, once a day after the ninth."""
     reads = [ItemRead("S", None), ItemRead("M", "processing")]
     previous = {"S": "live", "M": "processing"}
-    d = _decide(reads, previous=previous, current="partially_live", polls=MAX_POLLS)
-    _held(d, current="partially_live", polls=MAX_POLLS)
-    counted = _decide(reads, previous=previous, current="partially_live", polls=2)
-    assert (counted.marketplace_state, counted.poll_count, counted.listing_to) == (
-        "processing",
-        3,
-        None,
-    )
+    for polls, count in ((2, 3), (MAX_POLLS, MAX_POLLS)):
+        d = _decide(reads, previous=previous, current="partially_live", polls=polls)
+        assert (d.marketplace_state, d.poll_count, d.listing_to) == ("processing", count, None)
+        assert d.submission_to is None
+        assert d.next_in == (next_slot(count) or DAILY)
 
 
 def test_a_size_gone_long_ago_changes_nothing_for_the_others() -> None:

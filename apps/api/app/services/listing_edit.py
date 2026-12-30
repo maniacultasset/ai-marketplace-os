@@ -529,33 +529,59 @@ def _of_product(path: str, product: Any) -> bool:
     return path.startswith(f"variants[{product.sku}].")
 
 
+def about_barcode(issue: Any) -> bool:
+    """A refusal of the barcode or of the exemption in its place."""
+    if issue.field_path == "listing":
+        return issue.marketplace_code in BARCODE_REFUSALS
+    return bool(fact_key(issue.field_path) == "identifier")
+
+
 def _corrects(issue: Any, product: Any, fixes: Collection[str]) -> bool:
     if issue.field_path == "listing" and "identifier" in fixes:
-        return issue.marketplace_code in BARCODE_REFUSALS
+        return about_barcode(issue)
     return fact_key(issue.field_path) in fixes and _of_product(issue.field_path, product)
+
+
+def _stopped_later(listing: Any) -> bool:
+    """`blocked` on a step at the marketplace that a read showed after the send was accepted: the
+    step alone never sends that version again, so a corrected value needs its own."""
+    return bool(
+        listing.published_version_id is not None and listing.marketplace_state == "rejected"
+    )
 
 
 async def _takes_correction(uow: TenantUnitOfWork, listing: Any, fixes: Collection[str]) -> bool:
     """A `failed` listing, or one corrected and approved already whose value changes once more
     before it is sent: a version is approved once only (`lv_guard`), so it needs a new one. A
-    barcode Amazon wants proof for is `blocked` on that proof: another barcode needs none."""
+    barcode Amazon wants proof for is `blocked` on that proof: another barcode needs none. One
+    the marketplace refused after it took it (`_stopped_later`) is never sent again as it is. A
+    `published` one that is not for sale: the marketplace took the send and showed the refusal on
+    a later read. One on sale is left alone: its correction is an update of what is being sold."""
     if listing.status == "failed":
         return True
+    if listing.status == "published":
+        return bool(listing.marketplace_state == "inactive")
     if listing.status == "blocked":
-        return "identifier" in fixes and listing.status_reason == "marketplace_action_required"
+        return listing.status_reason == "marketplace_action_required" and (
+            "identifier" in fixes or _stopped_later(listing)
+        )
     if listing.status not in ("approved", "validated", "needs_review"):
         return False
     version = await uow.listing_versions.current(listing)
     return version is not None and version.approved_at is not None
 
 
+async def keeps_its_barcode(uow: TenantUnitOfWork, listing: Any) -> bool:
+    """The marketplace took the listing, so no send of it carries a barcode any more."""
+    return listing.published_version_id is not None or await uow.submissions.listing_has_outcome(
+        listing.id, ("partially_accepted",)
+    )
+
+
 async def _carried(uow: TenantUnitOfWork, listing: Any, facts: Sequence[str]) -> list[str]:
     """The corrected facts the next send of `listing` carries: a barcode only while the
     marketplace took nothing of it, as an update of an item it has never sends one."""
-    if "identifier" in facts and (
-        listing.published_version_id is not None
-        or await uow.submissions.listing_has_outcome(listing.id, ("partially_accepted",))
-    ):
+    if "identifier" in facts and await keeps_its_barcode(uow, listing):
         return [key for key in facts if key != "identifier"]
     return list(facts)
 
@@ -591,7 +617,8 @@ async def resend_corrected(
             continue
         carried = await _carried(uow, listing, facts)
         own = frozenset[str]().union(*(CORRECTABLE[key] for key in carried))
-        if listing.status == "blocked":  # only another barcode takes that step away
+        if listing.status == "blocked" and not _stopped_later(listing):
+            # only another barcode takes that step away
             own &= {"identifier"}
         rows = await uow.listing_issues.open_errors(
             listing.id, sorted(ADAPTER_SOURCES), channel="live"

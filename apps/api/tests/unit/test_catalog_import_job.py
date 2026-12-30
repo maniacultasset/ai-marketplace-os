@@ -17,10 +17,13 @@ from typing import Any
 
 import pytest
 from app.adapters.amazon import constants as amazon_constants
+from app.adapters.amazon.client import failure
+from app.adapters.base import PermissionDenied
 from app.adapters.snapshots import CatalogExport, CatalogRow, ExportStatus, ListingsBatch
 from app.services import listing_snapshots
 from app.services.imports.runner import StaleAttempt
 from app.workers import catalog_import as job
+from app.workers import catalog_readers
 from app.workers.catalog_readers import AccountInactive, ExportUnreadable, ReadFailed
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.registry import JobContext
@@ -145,7 +148,7 @@ class View:
         if state == "DONE":
             return ExportStatus(state="done", document_id="amzn1.doc.1")
         if state in ("FATAL", "CANCELLED"):
-            return ExportStatus(state="failed")
+            return ExportStatus(state="failed" if state == "FATAL" else "cancelled")
         return ExportStatus(state="pending")
 
     async def read_catalog_export(self, document_id: str) -> CatalogExport:
@@ -278,9 +281,21 @@ async def test_a_saved_report_id_is_polled_never_created_again(rig: Rig) -> None
     assert rig.view.calls[0] == "status:777"
 
 
-@pytest.mark.parametrize("final", ["FATAL", "CANCELLED"])
-async def test_a_failed_report_fails_the_job(rig: Rig, final: str) -> None:
-    rig.view = View(skus(2), states=["IN_QUEUE", final])
+async def test_a_cancelled_report_ends_with_no_listings(rig: Rig) -> None:
+    """Amazon cancels a report it has no data for, and names no reason."""
+    rig.view = View(skus(2), states=["IN_QUEUE", "CANCELLED"])
+    out = await job.run_catalog_import(ctx())
+    assert out.status == "succeeded" and out.error is None and out.result is not None
+    assert (out.result["phase"], out.result["stopped"]) == ("done", None)
+    assert (out.result["skus_total"], out.result["skus_done"]) == (0, 0)
+    assert out.result["progress_pct"] == 100
+    assert rig.world.recorded == []
+    assert not any(c.startswith("export") or c == "read" for c in rig.view.calls)
+    assert rig.view.closed == 1
+
+
+async def test_a_failed_report_fails_the_job(rig: Rig) -> None:
+    rig.view = View(skus(2), states=["IN_QUEUE", "FATAL"])
     with pytest.raises(JobFailed) as caught:
         await job.run_catalog_import(ctx())
     assert caught.value.report.error_code is ErrorCode.IMPORT_FAILED
@@ -673,3 +688,63 @@ def test_progress_pct_by_phase() -> None:
     assert p(phase="content", skus_total=3, next_index=3).progress_pct() == 99
     assert p(phase="done", skus_total=3, next_index=3).progress_pct() == 100
     assert p.saved({"op": "catalog_import", "progress_pct": 70}).progress_pct() == 0
+
+
+# ---- an account Amazon refuses ----
+
+
+class Refused(View):
+    """An adapter whose reads the marketplace refuses for the account from the call `at` on."""
+
+    def __init__(self, at: str) -> None:
+        super().__init__(skus(3), states=["DONE"])
+        self.at = at
+
+    def _refuse(self, name: str) -> None:
+        if name == self.at:
+            raise PermissionDenied(failure(ErrorCode.ACCOUNT_PERMISSION_DENIED, "denied"))
+
+    async def start_catalog_export(self) -> str:
+        self._refuse("start")
+        return await super().start_catalog_export()
+
+    async def catalog_export_status(self, export_id: str) -> ExportStatus:
+        self._refuse("status")
+        return await super().catalog_export_status(export_id)
+
+    async def read_catalog_export(self, document_id: str) -> CatalogExport:
+        self._refuse("export")
+        return await super().read_catalog_export(document_id)
+
+    async def read_listings(self, skus: Any, *, budget: Any) -> ListingsBatch:
+        self._refuse("read")
+        return await super().read_listings(skus, budget=budget)
+
+
+@pytest.mark.parametrize("at", ["open", "start", "status", "export", "read"])
+async def test_a_refused_account_ends_the_import_with_the_wait(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    """403: "wait up to 60 minutes before you retry the request" and "Don't reauthorize the
+    application again during this period" (Amazon, Resolve common HTTP and authorization error
+    codes)."""
+    adapter = Refused(at)
+
+    async def factory(_tenant: uuid.UUID, _account: uuid.UUID) -> Any:
+        adapter._refuse("open")
+        return adapter
+
+    monkeypatch.setattr(job, "open_catalog_reader", catalog_readers.open_catalog_reader)
+    catalog_readers.set_catalog_reader_factory(factory)
+    before = dict(vars(rig.world.account))
+    try:
+        with pytest.raises(JobFailed) as caught:
+            await job.run_catalog_import(ctx())
+    finally:
+        catalog_readers.set_catalog_reader_factory(None)
+    report = caught.value.report
+    assert report.error_code is ErrorCode.ACCOUNT_PERMISSION_DENIED and not report.retryable
+    words = report.errors[0].message
+    assert "wait 60 minutes" in words and "Manage Your Apps" in words
+    assert caught.value.alert  # a person hears about it, as when the retries ran out
+    assert dict(vars(rig.world.account)) == before

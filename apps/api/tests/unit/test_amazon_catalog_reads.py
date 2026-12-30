@@ -95,13 +95,13 @@ async def test_export_walk_pending_to_done_and_rows() -> None:
     await adapter.aclose()
 
 
-@pytest.mark.parametrize("final", ["FATAL", "CANCELLED"])
-async def test_failed_report_is_failed(final: str) -> None:
+@pytest.mark.parametrize(("final", "state"), [("FATAL", "failed"), ("CANCELLED", "cancelled")])
+async def test_an_ended_report_is_failed_or_cancelled(final: str, state: Any) -> None:
     app = _app()
     await _control(app, spapi_report={"states": [final]})
     adapter = _adapter(app)
     status = await adapter.catalog_export_status(await adapter.start_catalog_export())
-    assert status == ExportStatus(state="failed")
+    assert status == ExportStatus(state=state)
 
 
 async def test_report_in_another_locale_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:

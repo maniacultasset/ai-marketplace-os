@@ -459,15 +459,17 @@ _BARCODE_REASON: Final = (
 _CODE_STEPS: Final[Mapping[str, tuple[str, str, str]]] = {
     "4005007": (
         "barcode_proof",
-        "Check the product's barcode. If it is wrong, correct it on the product. If it is right, "
-        "send Amazon proof that the brand may use it, such as a GS1 certificate or a license "
-        "agreement. Then close this task and send the listing again.",
+        "Check the product's barcode. If it is wrong, correct it on the product. If Amazon already "
+        "has the listing, correct it in Seller Central instead. If it is right, send Amazon proof "
+        "that the brand may use it, such as a GS1 certificate or a license agreement. Then close "
+        "this task and send the listing again.",
         _BARCODE_REASON.format(code="4005007"),
     ),
     "4005008": (
         "barcode_proof",
-        "Check the product's barcode. If it is wrong, correct it on the product. If it is right, "
-        "send Amazon your GS1 certificate. Then close this task and send the listing again.",
+        "Check the product's barcode. If it is wrong, correct it on the product. If Amazon already "
+        "has the listing, correct it in Seller Central instead. If it is right, send Amazon your "
+        "GS1 certificate. Then close this task and send the listing again.",
         _BARCODE_REASON.format(code="4005008"),
     ),
     "8571": (

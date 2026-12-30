@@ -20,7 +20,8 @@ AC8; B7, B9, D9-D13; invariant 1).
    poll, so a retry never asks for a second report. A saved `report_id` is polled, never
    recreated. The poll runs every `REPORT_POLL_S` up to `REPORT_WAIT_S`: `failed` fails the job
    (`IMPORT_FAILED`), a timeout is retryable (`MARKETPLACE_UNAVAILABLE`, the `report_id` kept),
-   `done` saves the `document_id`.
+   `cancelled` ends the job `succeeded` with no SKUs (Amazon had none to give; what an earlier
+   import stored stays), `done` saves the `document_id`.
 4. The export is read (`read_catalog_export`: the document link, valid 5 minutes, is fetched
    fresh on every attempt and never stored). A report Kuinn cannot read (another locale) fails
    `IMPORT_FAILED` with nothing written. The SKUs are the export's, sorted and unique; past
@@ -36,6 +37,9 @@ AC8; B7, B9, D9-D13; invariant 1).
    the SKU is one of its items; B7 row protection inside `record`) and the progress, fenced on the attempt (a lost fence raises `StaleAttempt` and the batch rolls
    back). An attempt that has run close to the job timeout hands over to a retry, which resumes
    at `next_index`.
+
+An account the marketplace refuses (403, at any read) ends the job at once: `failed` with
+`ACCOUNT_PERMISSION_DENIED` and how long to wait, with an alert to us. The account stays as it is.
 
 `result_json` is always the whole `CatalogImportProgress` (`set_result` replaces the column), so
 `report_id` and `document_id` are never dropped. Every save also carries `progress_pct` (the
@@ -68,6 +72,7 @@ from app.services import listing_snapshots
 from app.services.imports.runner import StaleAttempt
 from app.workers.catalog_readers import (
     AccountInactive,
+    AccountRefused,
     CatalogReaderView,
     ExportUnreadable,
     NotCatalogReadable,
@@ -102,6 +107,12 @@ NOT_AMAZON: Final = "Catalog import is for Amazon accounts."
 NOT_READABLE: Final = "This marketplace account cannot list its whole catalog."
 REPORT_FAILED: Final = "Amazon could not build the listings report."
 REPORT_UNREADABLE: Final = "The listings report came back in a format Kuinn cannot read yet."
+# the wait is Amazon's own (Resolve common HTTP and authorization error codes, 403)
+ACCOUNT_REFUSED: Final = (
+    "Amazon did not let Kuinn read this account. If you connected it in the last hour, wait 60 "
+    "minutes and start again, and do not connect it again before that. If not, check in Seller "
+    "Central, under Manage Your Apps, that Kuinn still has access."
+)
 
 Phase = Literal["report", "content", "done"]
 Stopped = Literal["switch_off", "account_inactive", "budget"]
@@ -179,6 +190,13 @@ def _failure(code: ErrorCode, message: str, ctx: JobContext) -> JobFailed:
     )
 
 
+def _refused(ctx: JobContext) -> JobFailed:
+    """One refusal says nothing of the account itself, so its state stays as it is."""
+    failed = _failure(ErrorCode.ACCOUNT_PERMISSION_DENIED, ACCOUNT_REFUSED, ctx)
+    failed.alert = True
+    return failed
+
+
 def _stop(progress: CatalogImportProgress, why: Stopped) -> Outcome:
     log.info(
         "catalog_import.stopped",
@@ -244,7 +262,8 @@ def _over_budget(progress: CatalogImportProgress) -> bool:
 async def _report(
     ctx: JobContext, reader: CatalogReaderView, progress: CatalogImportProgress
 ) -> CatalogImportProgress:
-    """Step 3: create (once) and poll the report until it names its document."""
+    """Step 3: create (once) and poll the report until it names its document; phase `done` when
+    Amazon cancelled it."""
     if progress.report_id is None:
         report_id = await reader.start_catalog_export()
         progress = progress.model_copy(update={"phase": "report", "report_id": report_id})
@@ -257,6 +276,9 @@ async def _report(
             progress = progress.model_copy(update={"document_id": status.document_id})
             await _save(ctx, progress)
             return progress
+        if status.state == "cancelled":
+            log.info("catalog_import.report_cancelled")
+            return progress.model_copy(update={"phase": "done"})
         if status.state == "failed":
             raise _failure(ErrorCode.IMPORT_FAILED, REPORT_FAILED, ctx)
         if _monotonic() >= deadline:
@@ -354,11 +376,15 @@ async def run_catalog_import(ctx: JobContext) -> Outcome:
         raise JobFailed(auth_expired_report()) from None
     except NotCatalogReadable:
         raise _failure(ErrorCode.IMPORT_FAILED, NOT_READABLE, ctx) from None
+    except AccountRefused:
+        raise _refused(ctx) from None
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     try:
         if progress.document_id is None:
             progress = await _report(ctx, reader, progress)
+        if progress.phase == "done":
+            return Outcome("succeeded", progress.result())
         assert progress.document_id is not None  # noqa: S101 - `_report` saved it
         try:
             export = await reader.read_catalog_export(progress.document_id)
@@ -386,6 +412,8 @@ async def run_catalog_import(ctx: JobContext) -> Outcome:
         )
     except AccountInactive:
         raise JobFailed(auth_expired_report()) from None
+    except AccountRefused:
+        raise _refused(ctx) from None
     except ReadFailed:
         raise RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE) from None
     finally:

@@ -7,7 +7,9 @@ other than 1 is refused (`ValueError`), never guessed. The retry paths are compu
 `publish_field_results` (DATABASE.md:887), never carried in the payload.
 
 SI11 (ADR-0028): `trigger = "resolution"` marks a job the resolution engine enqueued (an automatic
-resend, a re-check); the engine counts those jobs for its 3-cycle cap. A `listing_status_sync` job
+resend, a re-check); the engine counts those jobs for its 3-cycle cap. `trigger = "read"` marks a
+publish job that only reads: it settles a first send that had no answer, and never sends (a worker
+that does not know the value refuses the job). A `listing_status_sync` job
 with `op = "preview"` is the marketplace dry run of `version_id`, not a status read.
 """
 
@@ -21,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PublishMode = Literal["publish", "retry_fields", "resume"]
 SyncReason = Literal["scheduled", "refresh", "daily"]
-Trigger = Literal["user", "resolution"]
+Trigger = Literal["user", "resolution", "read"]
 SyncTrigger = Literal["system", "resolution"]
 SyncOp = Literal["sync", "preview"]
 

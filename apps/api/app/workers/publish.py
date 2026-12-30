@@ -20,6 +20,8 @@ listing is locked only in the short write-ahead transaction.
    An older version's row is never resent: found and Kuinn's → `accepted` (attempt 1 supersedes
    it), else `error SUBMISSION_NOT_APPLIED`; this version's attempt 1 follows. Once any version
    reached the marketplace, the next send is an `update`, never a `create`.
+   A job with `trigger = "read"` (Kuinn's own look, minutes after a send with no answer) does only
+   the first half of this step and ends (`_settle_sent`): it never reaches the steps below.
 3. **Pins, outside any transaction** (D9, C:48): the product's facts digest must equal the approve
    row's, and each sent image must be `passed`, carry a `content_hash` (NULL = never checked:
    refused) and re-hash to it (read capped at 10 MiB). A mismatch sends nothing, revalidates the
@@ -28,8 +30,9 @@ listing is locked only in the short write-ahead transaction.
    older version's open `accepted` row (attempt 1), INSERT the `pending` row (snapshot written
    first under a pre-minted id, deleted again if Tx A refuses), upsert the items, set the account.
    COMMIT before any marketplace call.
-5. **Send**: stamp `sent_at`, use the adapter (opened before step 4, so a switched-off
-   marketplace, S22 T21, fails the job with its 501 report before any row is written), hand it
+5. **Send**: stamp `sent_at` only while this run owns the job and the row is open (`_mark_sent`;
+   the write-ahead asks for the job too: a run whose lease was reaped sends nothing), use the
+   adapter (opened before step 4, so a switched-off marketplace, S22 T21, fails the job with its 501 report before any row is written), hand it
    the images' stable public URLs (SI1, ADR-0026: made after the pins and before the write-ahead
    by `ensure_public`; with images and no public hosting configured the job fails closed with
    `INTERNAL_ERROR`, never a signed URL), `create`/`update`/`patch` with the submission key and
@@ -82,7 +85,7 @@ from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
 from mkos_schemas.enums import ErrorSource
-from mkos_schemas.errors import ErrorReport
+from mkos_schemas.errors import ErrorItem, ErrorReport
 from mkos_schemas.publish import ListingResult
 
 from app.adapters.base import (
@@ -104,7 +107,7 @@ from app.adapters.base import (
     submitted_fields,
     whole_item,
 )
-from app.adapters.registry import family_has_parent, repairer, sent_record
+from app.adapters.registry import family_has_parent, repairer, sent_record, unsent_identifiers
 from app.adapters.storage import (
     StorageNotFound,
     StorageObjectTooLarge,
@@ -145,6 +148,7 @@ from app.services.repair_input import adapter_repairs
 from app.services.submission_store import (
     BufferedSink,
     read_not_there,
+    read_sent,
     snapshot_bytes,
     write_raw,
     write_snapshot,
@@ -544,12 +548,26 @@ def _image_tags(prep: Prepared) -> dict[uuid.UUID, str]:
     return {i.id: f"image:{i.id}@{i.content_hash}" for i in prep.images}
 
 
+async def _hold(ctx: JobContext, uow: TenantUnitOfWork) -> None:
+    """This run still owns the job: its row, locked before the listing as the wrapper does. A run
+    whose lease was reaped stops here, and the newer run of the job sends."""
+    if await uow.job_runs.lock_running(ctx.job_run_id, ctx.attempt) is None:
+        raise _taken_over(ctx)
+
+
+def _taken_over(ctx: JobContext) -> RetryableJobError:
+    # the wrapper drops the retry of a run that no longer owns the job
+    log.warning("publish.taken_over", job_run_id=str(ctx.job_run_id), attempt=ctx.attempt)
+    return RetryableJobError(ErrorCode.MARKETPLACE_UNAVAILABLE)
+
+
 async def _write_ahead(ctx: JobContext, prep: Prepared, plan: Attempt, snapshot: bytes) -> None:
     storage = get_storage()
     key, digest = await write_snapshot(storage, ctx.tenant_id, plan.submission_id, snapshot)
     system = prep.trigger == "resolution" and plan.attempt > 1
     try:
         async with tenant_uow(ctx.tenant_id, user_id=prep.created_by) as uow:
+            await _hold(ctx, uow)
             listing = await uow.listings.get_for_update(prep.listing.id)
             if listing is None or listing.status != "publishing":
                 raise _fail(ErrorCode.INVALID_STATUS_TRANSITION, "the listing is not publishing")
@@ -619,12 +637,12 @@ async def _write_ahead(ctx: JobContext, prep: Prepared, plan: Attempt, snapshot:
             )
             if listing.marketplace_account_id is None:
                 await uow.listings.set_columns(listing.id, marketplace_account_id=prep.account_id)
-    except (JobFailed, DomainError) as exc:
+    except (JobFailed, RetryableJobError, DomainError) as exc:
         try:
             await storage.delete(submissions_bucket(), key)
         except Exception as cleanup:  # an orphan under the tenant prefix is tolerated, logged
             log.warning("publish.snapshot_orphan", error_class=type(cleanup).__name__)
-        if isinstance(exc, JobFailed):
+        if isinstance(exc, JobFailed | RetryableJobError):
             raise
         raise _db_refusal(exc) from None
 
@@ -705,8 +723,11 @@ async def _image_urls(ctx: JobContext, prep: Prepared) -> dict[uuid.UUID, str]:
 
 
 async def _mark_sent(ctx: JobContext, prep: Prepared, submission_id: uuid.UUID) -> None:
+    """The last step before a send: this run owns the job and the row is still open, or it stops."""
     async with tenant_uow(ctx.tenant_id, user_id=prep.created_by) as uow:
-        await uow.submissions.mark_sent(submission_id)
+        await _hold(ctx, uow)
+        if not await uow.submissions.mark_sent(submission_id):
+            raise _taken_over(ctx)
 
 
 def _patched(item: AdapterListing, per_sku: Any) -> Mapping[str, Sequence[str]]:
@@ -733,6 +754,40 @@ def _sent_record(
         return sent_record(marketplace, item, operation=operation, fields=fields)
     except Exception as exc:
         log.warning("publish.sent_not_recorded", error_class=type(exc).__name__)
+        return None
+
+
+async def _unsent_barcodes(
+    ctx: JobContext, prep: Prepared, item: AdapterListing
+) -> dict[str, ErrorItem] | None:
+    """The barcodes and exemptions changed since the marketplace accepted their item, by SKU: an
+    update never carries them. Judged by the record of the listing's `create` and, where one
+    differs, by the newest read since. None when there is no such record or it cannot be read now:
+    nothing is claimed, and the send goes on."""
+    listing_id = prep.listing.id
+    try:
+        async with tenant_uow(ctx.tenant_id) as uow:
+            sends = (await uow.submissions.sends_of([listing_id])).get(listing_id, [])
+            accepted = await uow.submissions.accepted_skus(listing_id)
+        answered = [
+            s for s in sends if s.operation == "create" and s.outcome not in ("pending", "error")
+        ]
+        sent = await read_sent(get_storage(), answered[-1].payload_key) if answered else None
+        if sent is None:
+            return None
+        taken = {sku: one for sku, one in sent.items() if sku in accepted}
+        found = unsent_identifiers(prep.listing.marketplace, item, taken, {})
+        since = answered[-1].responded_at
+        if found and since is not None:
+            async with tenant_uow(ctx.tenant_id) as uow:
+                reads = await uow.listing_snapshots.reads_after(
+                    prep.account_id, sorted(found), after=since
+                )
+            shown = {sku: read.attributes for sku, read in reads.items()}
+            found = unsent_identifiers(prep.listing.marketplace, item, taken, shown)
+        return found
+    except Exception as exc:
+        log.warning("publish.barcode_not_compared", error_class=type(exc).__name__)
         return None
 
 
@@ -1121,7 +1176,8 @@ async def run_listing_publish(ctx: JobContext) -> Outcome:
             publishing_paused_report(prep.listing.marketplace),
             persist=_paused_audit(ctx, prep, payload.trigger),
         )
-    await _check_pins(ctx, prep)
+    if payload.trigger != "read":  # which sends nothing
+        await _check_pins(ctx, prep)
     sink = BufferedSink()
     try:
         # before the write-ahead row: a switched-off marketplace (S22 T21) writes and sends
@@ -1130,6 +1186,8 @@ async def run_listing_publish(ctx: JobContext) -> Outcome:
     except MarketplaceDisabled as exc:
         raise JobFailed(exc.report) from None
     try:
+        if payload.trigger == "read":
+            return await _settle_sent(ctx, prep, adapter)
         return await _publish(ctx, prep, payload, adapter, sink)
     finally:
         await _aclose(adapter)
@@ -1240,6 +1298,10 @@ async def _call(
         # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
+    attempt_ctx = dataclasses.replace(attempt_ctx, create=operation == "create")
+    unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item)
+    if unsent is not None:
+        attempt_ctx = dataclasses.replace(attempt_ctx, unsent=tuple(unsent.values()))
     await _mark_sent(ctx, prep, submission_id)
     try:
         result = await _send(adapter, item, operation, per_sku)
@@ -1321,6 +1383,39 @@ async def _on_error(
     return _finish(attempt_ctx, decision)
 
 
+def _found_applied(ctx: JobContext, attempt_ctx: AttemptCtx) -> Outcome:
+    """A `create` with no answer whose every SKU a read found, and found to be Kuinn's."""
+    decision = Decision(
+        outcome="accepted",
+        job_status="succeeded",
+        listing_event="submission_accepted",
+        listing_to="published",
+    )
+    log.info("publish.read_found_applied", job_run_id=str(ctx.job_run_id))
+    return _finish(dataclasses.replace(attempt_ctx, create=True), decision)
+
+
+async def _settle_sent(ctx: JobContext, prep: Prepared, adapter: MarketplaceAdapter) -> Outcome:
+    """The whole of a `trigger = "read"` job: the first send that had no answer is `accepted` when
+    the marketplace has every SKU of it. Anything else ends the job with the row still `pending`,
+    for the next look or a person. Nothing is sent from here."""
+    row = prep.open_row
+    if (
+        row is not None
+        and row.listing_version_id == prep.version_id
+        and row.operation == "create"
+        and row.sent_at is not None
+    ):
+        item = _adapter_listing(
+            prep, image_refs={}, idempotency_key=row.idempotency_key, attempt=row.attempt
+        )
+        found, unsure = await _read_sent_skus(ctx, prep, adapter, item)
+        if found and unsure is None:
+            own = row.job_id == ctx.job_run_id
+            return _found_applied(ctx, _ctx_for(ctx, prep, row.id, item, None, fence_job=own))
+    raise _fail(ErrorCode.SUBMISSION_NOT_APPLIED, "The marketplace does not show this send yet.")
+
+
 async def _resolve_open(
     ctx: JobContext,
     prep: Prepared,
@@ -1353,14 +1448,7 @@ async def _resolve_open(
             raise _sku_stop(prep, ErrorCode.SKU_CONFLICT, SKU_UNSURE_MESSAGE, unsure)
         if found:
             attempt_ctx = _ctx_for(ctx, prep, row.id, item, per_sku, fence_job=own)
-            decision = Decision(
-                outcome="accepted",
-                job_status="succeeded",
-                listing_event="submission_accepted",
-                listing_to="published",
-            )
-            log.info("publish.read_found_applied", job_run_id=str(ctx.job_run_id))
-            return _finish(attempt_ctx, decision)
+            return _found_applied(ctx, attempt_ctx)
     if own or row.sent_at is None:
         # the same row and key, uncounted (T19): PUT/PATCH are idempotent (D8). v2-5 W2-A: an
         # adopted resend carries the diff again (inside the failed paths, if any); it is read

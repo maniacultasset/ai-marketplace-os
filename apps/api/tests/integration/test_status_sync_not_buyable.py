@@ -181,7 +181,7 @@ async def test_refresh_status_and_external_id_on_get(api: httpx.AsyncClient, pub
     assert body["live_url"].startswith("https://")
 
 
-async def test_not_buyable_at_nine_then_processing_blocks(
+async def test_not_buyable_at_nine_then_processing_waits(
     api: httpx.AsyncClient, pub: PubWorld
 ) -> None:
     made = await _not_buyable(api, pub)
@@ -189,11 +189,8 @@ async def test_not_buyable_at_nine_then_processing_blocks(
     pub.fake.read_states[_sku(pub, made.listing_id)] = "processing"
     await _sync(pub, made.listing_id)
     row = pub.listing(made.listing_id)
-    assert (row["status"], row["status_reason"], row["sync_poll_count"]) == (
-        "blocked",
-        "marketplace_action_required",
-        9,
-    )
+    assert (row["status"], row["status_reason"], row["sync_poll_count"]) == ("published", None, 9)
+    assert row["next_sync_at"] is not None
 
 
 def _field_error(
