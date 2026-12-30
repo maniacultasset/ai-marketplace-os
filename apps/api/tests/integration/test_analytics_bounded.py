@@ -191,10 +191,16 @@ async def test_inflight_straddles_minute_releases_own_row(
     assert [(w.minute, n) for w, n in rows] == [(0, 0), (1, 0)]
 
 
-async def test_inflight_concurrent_requests_one_refused(world: AnalyticsWorld) -> None:
+async def test_inflight_concurrent_requests_one_refused(
+    world: AnalyticsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Three requests at once: exactly one is refused, and every slot comes back."""
+    from app.services import analytics
     from app.services.analytics import AnalyticsBusyError, inflight
 
+    # one minute for all three: the counter's row is per minute
+    now = analytics.utc_now()
+    monkeypatch.setattr(analytics, "utc_now", lambda: now)
     acme = world.tenants["acme"]
     gate = asyncio.Event()
 
@@ -207,7 +213,8 @@ async def test_inflight_concurrent_requests_one_refused(world: AnalyticsWorld) -
             return "busy"
 
     tasks = [asyncio.create_task(one()) for _ in range(3)]
-    await asyncio.sleep(0.5)
+    # the two with a slot wait at the gate, so the first to end is the refused one
+    await asyncio.wait(tasks, timeout=30, return_when=asyncio.FIRST_COMPLETED)
     gate.set()
     assert sorted(await asyncio.gather(*tasks)) == ["busy", "ok", "ok"]
     assert [n for _w, n in _counter(world.conn, acme)] == [0]
