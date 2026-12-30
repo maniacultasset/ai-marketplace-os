@@ -163,7 +163,7 @@ def with_precheck(
 ) -> RemotePreview:
     """The verdict with the pre-check's items and checked paths joined: an ERROR among them
     turns a `clean` dry run into `issues`; nothing else changes. What could not be checked says so
-    in a WARNING, and restrictions that were not read close no older row at `listing`."""
+    in a WARNING and adds no path to the scope."""
     unread = not_checked(sent, checked)
     if not checked.items and not checked.scope and not unread:
         return verdict

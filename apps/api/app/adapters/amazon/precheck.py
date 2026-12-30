@@ -97,6 +97,7 @@ CATALOG_NOT_CHECKED_MESSAGE: Final = (
     "Kuinn could not check on Amazon whether this barcode is already in use."
 )
 RESTRICTION_NOT_CHECKED: Final = "restriction:not_checked"
+CATALOG_NOT_CHECKED: Final = "catalog:not_checked"
 
 
 def _tokens(value: str) -> tuple[str, ...]:
@@ -338,9 +339,7 @@ def not_checked(listing: AdapterListing, checked: PrecheckResult) -> list[ErrorI
             continue
         item = error(path, ErrorCode.MARKETPLACE_UNAVAILABLE, CATALOG_NOT_CHECKED_MESSAGE)
         items.append(
-            item.model_copy(
-                update={"severity": Severity.WARNING, "raw_code": "catalog:not_checked"}
-            )
+            item.model_copy(update={"severity": Severity.WARNING, "raw_code": CATALOG_NOT_CHECKED})
         )
     if unread and all(i.raw_code != RESTRICTION_NOT_CHECKED for i in checked.items):
         items.append(_restriction_not_checked())
