@@ -186,6 +186,12 @@ async def test_an_error_that_comes_late_still_reaches_a_person(
 ) -> None:
     one = await _refused_late(api, amz, monkeypatch, {"code": "NEW-ONE"})
     assert _tasks(amz, one) == [("marketplace_error_review", "open")]
+    # the step works while the task is still open
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN)
+    await _next(api, amz, one)
+    line.asked.clear()
+    await _press(api, amz, one.made)
+    assert line.count("PATCH") == one.once() and line.count() == {}
 
 
 async def test_an_approval_the_marketplace_asks_for_opens_its_task_and_the_reads_go_on(

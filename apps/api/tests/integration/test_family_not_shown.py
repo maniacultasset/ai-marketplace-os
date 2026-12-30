@@ -224,6 +224,27 @@ async def test_a_whole_listing_not_shown_is_one_alert(
     assert told == [_told(lost)]
 
 
+async def test_beside_a_refused_main_item_each_size_never_shown_is_told_once(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    """Both are true: the main item is refused, and the sizes are not there a day later."""
+    one = await _new(amz)
+    await _press(api, amz, one.made)
+    amz.state.spapi_get[one.parent] = "rejected"
+    for sku in one.sizes:
+        amz.state.spapi_get[sku] = "gone"
+    for _ in range(4):
+        await _sync(amz.pub, one.made.listing_id)
+    listing = amz.pub.listing(one.made.listing_id)
+    assert (listing["status"], listing["marketplace_state"]) == ("published", "inactive")
+    assert _alerts(amz.pub, one.made.listing_id) == []
+    _answered_ago(amz, one, 25)
+    for _ in range(2):
+        await _sync(amz.pub, one.made.listing_id)
+        told = sorted(a[2] for a in _alerts(amz.pub, one.made.listing_id))
+        assert told == sorted(_told(sku) for sku in one.sizes)
+
+
 # ---- a size the marketplace never took ----
 
 
