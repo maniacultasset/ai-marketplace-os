@@ -762,6 +762,47 @@ async def test_a_barcode_refused_on_a_size_amazon_has_stays_open_when_another_jo
     assert _open_errors(amz, made) == [("facts.identifier", _code_of(amz, made))]
 
 
+@pytest.mark.parametrize(
+    ("missing", "read", "in_seller_central"),
+    [
+        (("90193", OFFER), ("100980", BARCODE), True),
+        (("100980", BARCODE), ("8560", []), False),
+        (("8560", []), ("100980", BARCODE), False),
+    ],
+    ids=["its price", "its barcode", "its barcode, no field named"],
+)
+async def test_a_barcode_error_of_a_read_is_judged_by_the_size_it_is_about(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: tuple[str, list[str]],
+    read: tuple[str, list[str]],
+    in_seller_central: bool,
+) -> None:
+    """Amazon never took one size, and a read shows an error on the barcode of a size it has. That
+    barcode changes in Seller Central only; Kuinn asks for another one just for the missing size."""
+    made, kids, _refused_size = await _one_size_refused(api, amz, monkeypatch, *missing)
+    has = sorted(kids)[0]
+    (held,) = [key for key in amz.state.spapi_items if key[1] == has]
+    amz.state.spapi_items[held]["issues"] = [
+        {"code": read[0], "message": OWN_WORDS, "severity": "ERROR", "attributeNames": read[1]}
+    ]
+    await _sync(amz.pub, made.listing_id)
+    url = f"/api/v1/listings/{made.listing_id}/resolution"
+
+    async def text() -> str:
+        found = (await api.get(url, headers=amz.world.headers(OWNER))).json()
+        assert found["next_step"]["kind"] == "edit_identifier"
+        return str(found["next_step"]["text"])
+
+    before = await text()
+    assert ("Change the barcode in Seller Central" in before) is in_seller_central
+    assert ("Check the barcode on the product" in before) is not in_seller_central
+    if in_seller_central:
+        same = await _correct(api, amz, made, product=kids[has], **EAN)
+        assert same.version_id == made.version_id and await text() == before
+
+
 def _code_of(amz: AmzWorld, made: Made) -> str:
     return str(
         amz.pub.scalar(

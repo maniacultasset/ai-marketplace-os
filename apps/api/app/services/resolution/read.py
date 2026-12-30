@@ -762,12 +762,18 @@ async def _asked_action(
 async def _barcode_kept(uow: TenantUnitOfWork, listing: Any, rows: Sequence[Any]) -> bool:
     from app.services.listing_edit import about_barcode, keeps_its_barcode
 
-    if not any(r.source in ADAPTER_SOURCES and about_barcode(r) for r in rows):
+    barcode = [r for r in rows if r.source in ADAPTER_SOURCES and about_barcode(r)]
+    if not barcode:
         return False
-    # an open issue has no size: the answers of the sends say which ones it is about, if they know
+    # an issue a read opened knows its item; of one a send opened the answers of the sends say which
+    # sizes it is about. With neither it may be about any size
     verdicts = await uow.field_results.newest_on(listing.id, "facts.identifier")
-    refused = [sku for sku, status in verdicts.items() if status == "failed"]
-    return await keeps_its_barcode(uow, listing, refused or None)
+    about = {sku for sku, status in verdicts.items() if status == "failed"}
+    read = {getattr(r, "listing_item_id", None) for r in barcode}
+    if read != {None} and (about or None not in read):
+        items = await uow.listing_items.for_listing(listing.id)
+        about |= {i.seller_sku for i in items if i.id in read}
+    return await keeps_its_barcode(uow, listing, about or None)
 
 
 async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
