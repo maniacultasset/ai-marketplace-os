@@ -94,6 +94,7 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final
 
 from mkos_schemas.codes import ErrorCode
@@ -806,34 +807,42 @@ def _sent_record(
 
 
 async def _unsent_barcodes(
-    ctx: JobContext, prep: Prepared, item: AdapterListing
+    ctx: JobContext, prep: Prepared, item: AdapterListing, adding: Collection[str] = ()
 ) -> dict[str, ErrorItem] | None:
     """The barcodes and exemptions changed since the marketplace accepted their item, by SKU: an
-    update never carries them. Judged by the record of the listing's `create` and, where one
-    differs, by the newest read since. None when there is no such record or it cannot be read now:
-    nothing is claimed, and the send goes on."""
+    update never carries them. Judged by the record of the send that made the item (the listing's
+    `create`, or the later one a size of a family was added with) and, where one differs, by the
+    newest read since. None when there is no such record or it cannot be read now: nothing is
+    claimed, and the send goes on. An item of `adding` goes out whole, its barcode with it."""
     listing_id = prep.listing.id
     try:
         async with tenant_uow(ctx.tenant_id) as uow:
             sends = (await uow.submissions.sends_of([listing_id])).get(listing_id, [])
             accepted = await uow.submissions.accepted_skus(listing_id)
-        answered = [
-            s for s in sends if s.operation == "create" and s.outcome not in ("pending", "error")
-        ]
-        sent = await read_sent(get_storage(), answered[-1].payload_key) if answered else None
-        if sent is None:
+        answered = [s for s in sends if s.outcome not in ("pending", "error")]
+        first = max((n for n, s in enumerate(answered) if s.operation == "create"), default=None)
+        if first is None:
             return None
-        taken = {sku: one for sku, one in sent.items() if sku in accepted}
+        made = [answered[first]]
+        if prep.source.product.variation_theme is not None:
+            made += [s for s in answered[first + 1 :] if s.operation == "patch"]
+        taken: dict[str, Any] = {}
+        since: dict[str, datetime | None] = {}
+        for send in made:
+            sent = await read_sent(get_storage(), send.payload_key)
+            if sent is None:
+                return None
+            for sku, one in sent.items():
+                if sku in accepted and sku not in adding and (send is made[0] or "whole" in one):
+                    taken[sku], since[sku] = one, send.responded_at
         found = unsent_identifiers(prep.listing.marketplace, item, taken, {})
-        since = answered[-1].responded_at
-        if found and since is not None:
+        shown: dict[str, Any] = {}
+        for at in {at for sku in found if (at := since[sku]) is not None}:
+            skus = sorted(sku for sku in found if since[sku] == at)
             async with tenant_uow(ctx.tenant_id) as uow:
-                reads = await uow.listing_snapshots.reads_after(
-                    prep.account_id, sorted(found), after=since
-                )
-            shown = {sku: read.attributes for sku, read in reads.items()}
-            found = unsent_identifiers(prep.listing.marketplace, item, taken, shown)
-        return found
+                reads = await uow.listing_snapshots.reads_after(prep.account_id, skus, after=at)
+            shown |= {sku: read.attributes for sku, read in reads.items()}
+        return unsent_identifiers(prep.listing.marketplace, item, taken, shown) if shown else found
     except Exception as exc:
         log.warning("publish.barcode_not_compared", error_class=type(exc).__name__)
         return None
@@ -1432,14 +1441,15 @@ async def _call(
     ):
         # v2-5 W2-A, T66 backstop: never a whole send, nor a field outside `only`
         raise _fail(ErrorCode.DUPLICATE_SUBMISSION_BLOCKED, EMPTY_DIFF_MESSAGE)
+    adding: Collection[str] = () if family is None else family.adding
     attempt_ctx = _ctx_for(ctx, prep, submission_id, item, per_sku, fence_job=fence_job)
     attempt_ctx = dataclasses.replace(
         attempt_ctx,
         create=operation == "create",
         family=family is not None,
-        adding=family is not None and bool(family.adding),
+        adding=bool(adding),
     )
-    unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item)
+    unsent = None if operation == "create" else await _unsent_barcodes(ctx, prep, item, adding)
     if unsent is not None:
         attempt_ctx = dataclasses.replace(attempt_ctx, unsent=tuple(unsent.values()))
     if family is None or not family.started:

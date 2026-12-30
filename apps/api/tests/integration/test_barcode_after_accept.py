@@ -193,6 +193,32 @@ async def test_only_the_size_with_the_changed_barcode_is_told(
     assert shown == [(path, _words(sku))]
 
 
+async def test_the_barcode_of_a_size_that_was_added_later_is_judged_by_its_own_send(
+    api: httpx.AsyncClient, amz: AmzWorld
+) -> None:
+    """One size joined with a later send. Changed before it went out, its barcode is the one
+    Amazon has; changed after, it is told, as for the sizes of the first send."""
+    parent, kids = _family(amz.pub)
+    made = await approved(amz.pub, sku=parent)
+    old, late = sorted(kids)[:2]
+    amz.state.spapi_invalid.add(late)
+    await _send(api, amz, made)
+    amz.state.spapi_invalid.clear()
+    for sku, value in ((old, NEW), (late, "8901234567906")):
+        _set_barcode(amz.pub, kids[sku], value)
+    calls = len(amz.state.calls)
+    await _send(api, amz, await _new_version(amz.pub, made))
+    sent = [c["path"].rsplit("/", 1)[1] for c in amz.state.calls[calls:] if c["method"] == "PUT"]
+    assert sent == [late] and _outcomes(amz, made)[-1][1:3] == ("patch", "accepted")
+    warned = {sku: (f"variants[{sku}].facts.identifier", "warning", _words(sku)) for sku in kids}
+    assert _told(amz, made) == [warned[old]]
+    await _update(api, amz, made)
+    assert _told(amz, made) == [warned[old]]
+    _set_barcode(amz.pub, kids[late], "8901234567913")
+    await _update(api, amz, made)
+    assert _told(amz, made) == sorted([warned[old], warned[late]])
+
+
 async def test_a_lost_record_of_the_first_send_does_not_stop_an_update(
     api: httpx.AsyncClient, amz: AmzWorld
 ) -> None:
