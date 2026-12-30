@@ -3,15 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
-import json
-from typing import Any
 
 import pytest
 from tests.adapters.amazon_support import amazon_family, template
-from tests.support.fake_marketplace import ptd_fixture
-from tests.unit.test_amazon_schema_check import ready
-
-RELATION = "child_parent_sku_relationship"
 
 
 def _codes(sent: object) -> list[tuple[str, str]]:
@@ -40,41 +34,6 @@ def test_amazon_family_payload() -> None:
         assert child.payload["productType"] == "KURTA"
     colors = [i.payload["attributes"]["color"][0]["value"] for i in items[1:]]
     assert colors == ["Navy", "Maroon", "Navy", "Maroon"]
-
-
-def _definition(name: str, *, parent_sku_required: bool) -> dict[str, Any]:
-    schema: dict[str, Any] = json.loads(ptd_fixture(name))
-    needed = ["child_relationship_type", *(["parent_sku"] if parent_sku_required else [])]
-    schema["properties"][RELATION]["items"]["required"] = needed
-    return schema
-
-
-@pytest.mark.parametrize("name", ["KURTA.schema.json", "KURTA.listing.schema.json"])
-async def test_the_parent_carries_its_relation_field(name: str) -> None:
-    from app.adapters.amazon.mapping import build, variation_role
-
-    own = await ready(_definition(name, parent_sku_required=False))
-    parent, *children = build(amazon_family(parent_type_schema=own))[0]
-    assert parent.payload["attributes"][RELATION] == [
-        {"child_relationship_type": "variation", "marketplace_id": "A21TJRUUN4KGV"}
-    ]
-    assert variation_role(parent.payload["attributes"]) == "parent"
-    for child in children:
-        assert child.payload["attributes"][RELATION][0]["parent_sku"] == parent.unit.seller_sku
-        assert variation_role(child.payload["attributes"]) == "child"
-
-
-async def test_the_parent_has_no_relation_field_its_definition_does_not_take() -> None:
-    from app.adapters.amazon.mapping import build
-
-    needs_sku = _definition("KURTA.schema.json", parent_sku_required=True)
-    without = _definition("KURTA.schema.json", parent_sku_required=False)
-    del without["properties"][RELATION]
-    for own in (await ready(needs_sku), await ready(without), None):
-        items, errors = build(amazon_family(parent_type_schema=own))
-        assert RELATION not in items[0].payload["attributes"]
-        assert all(RELATION in one.payload["attributes"] for one in items[1:])
-        assert errors == []
 
 
 @pytest.mark.parametrize(

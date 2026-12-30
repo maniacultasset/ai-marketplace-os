@@ -94,7 +94,6 @@ from app.adapters.amazon.mapping import (
     preview,
     reverse_index,
     seller_paths,
-    variation_role,
 )
 from app.adapters.amazon.market import (
     parse_catalog_item,
@@ -1486,8 +1485,14 @@ def _unavailable(message: str) -> MarketplaceUnavailable:
 
 
 def _is_child(attributes: Mapping[str, Any]) -> bool:
-    """The read item is a variation child (`mapping.variation_role`)."""
-    return variation_role(attributes) == "child"
+    """The read item is a variation child: its `parentage_level` says `child`, or it names a
+    parent SKU (a child always sends both; mapping `family_payloads`)."""
+    if c.RELATIONSHIP_ATTRIBUTE in attributes:
+        return True
+    levels = attributes.get(c.PARENTAGE_ATTRIBUTE)
+    return isinstance(levels, list) and any(
+        isinstance(one, dict) and str(one.get("value", "")).casefold() == "child" for one in levels
+    )
 
 
 def _theme_has_colour(attributes: Mapping[str, Any]) -> bool:

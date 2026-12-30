@@ -236,28 +236,6 @@ def test_variation_role(attributes: dict[str, Any], role: str) -> None:
     assert registry.variation_role("amazon", attributes) == role
 
 
-@pytest.mark.parametrize(
-    ("levels", "relation", "role"),
-    [
-        (["parent"], [{"child_relationship_type": "variation"}], "parent"),
-        (["parent"], [{"child_relationship_type": "variation", "parent_sku": "P-1"}], "child"),
-        (["child"], [{"child_relationship_type": "variation"}], "child"),
-        ([], [{"child_relationship_type": "variation"}], "child"),  # no level: fails closed
-        (["parent"], "parent", "child"),  # an unexpected shape too
-    ],
-)
-def test_variation_role_of_our_own_parent(levels: list[str], relation: Any, role: str) -> None:
-    """A parent carries the relation field with no parent SKU, and both readers agree on it."""
-    from app.adapters.amazon.adapter import _is_child
-
-    attributes = {
-        "parentage_level": [{"value": one} for one in levels],
-        "child_parent_sku_relationship": relation,
-    }
-    assert variation_role(attributes) == role
-    assert _is_child(attributes) is (role == "child")
-
-
 def test_the_fixture_is_standalone_and_flipkart_has_no_family_reads() -> None:
     assert registry.variation_role("amazon", _row().attributes) == "standalone"
     assert registry.variation_role("flipkart", {"parentage_level": [{"value": "parent"}]}) == (

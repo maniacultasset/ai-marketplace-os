@@ -22,9 +22,8 @@ spec's `marketplace_field` and `value_map` (DATABASE.md:541-542, T49).
   - SI5: a sellable item with no barcode and no GTIN exemption -> IDENTIFIER_MISSING (a create
     only; the update path and the preview of a live listing, `AdapterListing.live`, pass
     `require_identifier=False`, CP-D14).
-- `family_payloads(listing)`: the parent first (content, theme, `parentage_level parent`, and the
-  relation field with no SKU where the stored definition takes it), then each child (content,
-  attributes with its variant values, images, the parent link).
+- `family_payloads(listing)`: the parent first (content, theme, `parentage_level parent`), then
+  each child (content, attributes with its variant values, images, the parent link).
 - `preview(listing)`: what a create would send, per item, and the mapping report.
 - `reverse_index(template)`: Amazon attribute -> the field paths that feed it, so a marketplace
   issue on `generic_keyword` fails both keyword paths.
@@ -883,13 +882,6 @@ def item_payload(
     if unit.item_role == "parent" and axes is not None and axes in c.AMAZON_THEMES:
         attributes[c.PARENTAGE_ATTRIBUTE] = [{"value": "parent", "marketplace_id": marketplace_id}]
         attributes[c.THEME_ATTRIBUTE] = [{"name": c.AMAZON_THEMES[axes]}]
-        # Amazon's guide sends it on the parent too, with no SKU. Only where the stored definition
-        # takes it like that: one that asks for a parent SKU would refuse the parent
-        relation = [{"child_relationship_type": "variation", "marketplace_id": marketplace_id}]
-        if schema_check.declares(own, c.RELATIONSHIP_ATTRIBUTE) and schema_check.fits(
-            own, c.RELATIONSHIP_ATTRIBUTE, relation
-        ):
-            attributes[c.RELATIONSHIP_ATTRIBUTE] = relation
     elif unit.item_role == "child":
         attributes[c.PARENTAGE_ATTRIBUTE] = [{"value": "child", "marketplace_id": marketplace_id}]
         attributes[c.RELATIONSHIP_ATTRIBUTE] = [
@@ -1412,11 +1404,12 @@ def live_url(external_id: str | None) -> str | None:
 
 def variation_role(attributes: Mapping[str, Any]) -> Literal["standalone", "parent", "child"]:
     """A read listing's place in a variation family, from its raw attributes: `child` when it
-    names a parent SKU or its `parentage_level` says `child` (the adapter reads it by this rule
-    too), or when it has the relation field and its level is not `parent` (a parent may carry the
-    field, with no SKU), `parent` when its `parentage_level` says `parent` or it carries a
-    `variation_theme` (only a family carries one: a theme with no level reads as a parent, so it
-    fails closed), else `standalone`."""
+    names a parent SKU or its `parentage_level` says `child` (the adapter's own child rule),
+    `parent` when its `parentage_level` says `parent` or it carries a `variation_theme` (only a
+    family carries one: a theme with no level reads as a parent, so it fails closed), else
+    `standalone`."""
+    if c.RELATIONSHIP_ATTRIBUTE in attributes:
+        return "child"
     levels = attributes.get(c.PARENTAGE_ATTRIBUTE)
     seen = {
         str(one.get("value", "")).strip().casefold()
@@ -1425,13 +1418,6 @@ def variation_role(attributes: Mapping[str, Any]) -> Literal["standalone", "pare
     }
     if "child" in seen:
         return "child"
-    if c.RELATIONSHIP_ATTRIBUTE in attributes:
-        relation = attributes[c.RELATIONSHIP_ATTRIBUTE]
-        no_sku = isinstance(relation, list) and all(
-            isinstance(one, dict) and not one.get("parent_sku") for one in relation
-        )
-        if not (no_sku and "parent" in seen):
-            return "child"
     if "parent" in seen or c.THEME_ATTRIBUTE in attributes:
         return "parent"
     return "standalone"
