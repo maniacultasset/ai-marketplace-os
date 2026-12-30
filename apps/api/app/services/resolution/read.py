@@ -96,6 +96,10 @@ BARCODE_KEPT_TEXT: Final = (
     "Amazon does not accept the barcode of this product, and Kuinn cannot send another one because "
     "Amazon already has the listing. Change the barcode in Seller Central."
 )
+BARCODE_STOPPED_TEXT: Final = (
+    f"{BARCODE_KEPT_TEXT} Then edit the text and save it as a new version, so it can be sent again."
+)
+"""For a stopped listing: no read sees the change, and the refused version has no task to close."""
 APPROVED_BEFORE_TEXT: Final = (
     "This version was approved before, so it cannot be approved again. Edit the text and save it "
     "as a new version."
@@ -481,7 +485,9 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         }
     if state == "needs_you" and f.seller_action is not None and not f.seller_tasks:
         if f.seller_action == "edit_identifier" and f.barcode_kept:
-            return {"kind": f.seller_action, "text": BARCODE_KEPT_TEXT}
+            stopped = f.status in ("failed", "blocked")
+            text = BARCODE_STOPPED_TEXT if stopped else BARCODE_KEPT_TEXT
+            return {"kind": f.seller_action, "text": text}
         return {"kind": f.seller_action, "text": SELLER_ACTION_TEXT[f.seller_action]}
     if state == "needs_you" and not f.seller_tasks and f.status_reason == "human_task_open":
         if f.only_skipped:  # nothing was saved: a new text would cost and change nothing
@@ -515,8 +521,6 @@ def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
         }
     if f.partly_sent:
         return {"kind": "none", "text": PARTLY_SENT_TEXT}
-    if f.barcode_kept:
-        return {"kind": "none", "text": BARCODE_KEPT_TEXT}
     return {"kind": "none"}
 
 

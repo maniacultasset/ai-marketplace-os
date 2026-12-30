@@ -15,7 +15,7 @@ from . import failure_support
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .publish_support import approved, publish_and_run
-from .review_support import OWNER, Made
+from .review_support import OWNER, Made, edited
 from .test_corrected_fact_resend import (
     BARCODE,
     EAN,
@@ -30,6 +30,7 @@ from .test_corrected_fact_resend import (
     _writer_jobs,
 )
 from .test_first_refusals import OWN_WORDS, _committed_rows, _sku
+from .test_question_closes_with_refusal import _asked
 from .test_status_sync_not_buyable import _sync
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
@@ -137,7 +138,12 @@ async def test_a_value_refused_on_a_later_read_is_corrected_and_sent(
 
 
 @pytest.mark.parametrize(
-    ("error", "status"), [(("100980", BARCODE), "published"), (("8560", []), "failed")]
+    ("error", "status", "says"),
+    [
+        (("100980", BARCODE), "published", True),
+        (("100980", []), "failed", True),
+        (("8560", []), "failed", False),  # its own task says what to do
+    ],
 )
 async def test_a_barcode_refused_on_a_later_read_is_changed_in_seller_central(
     api: httpx.AsyncClient,
@@ -145,18 +151,18 @@ async def test_a_barcode_refused_on_a_later_read_is_changed_in_seller_central(
     monkeypatch: pytest.MonkeyPatch,
     error: tuple[str, list[str]],
     status: str,
+    says: bool,
 ) -> None:
     """An update never carries a barcode: no version is made, nothing is sent, and the step says
     where the change is made."""
     made = await _refused_later(api, amz, monkeypatch, error)
     assert amz.pub.listing(made.listing_id)["status"] == status
     before = amz.writes()
-    url = f"/api/v1/listings/{made.listing_id}/resolution"
     for _ in range(2):  # before the seller changes it in Kuinn, and after
-        step = (await api.get(url, headers=amz.world.headers(OWNER))).json()["next_step"]
-        assert "Seller Central" in step["text"]
+        assert ("Seller Central" in (await _step(api, amz, made))["text"]) is says
         same = await _correct(api, amz, made, **EAN)
         assert same.version_id == made.version_id
+    assert says or len(await _asked(api, amz)) == 1
     assert amz.writes() == before
 
 
@@ -168,3 +174,56 @@ async def test_a_listing_on_sale_keeps_its_version(
     before = amz.writes()
     same = await _correct(api, amz, made, selling_price="899.00")
     assert (same.version_id, amz.writes()) == (made.version_id, before)
+
+
+async def _step(api: httpx.AsyncClient, amz: AmzWorld, made: Made) -> dict[str, Any]:
+    read = await api.get(
+        f"/api/v1/listings/{made.listing_id}/resolution", headers=amz.world.headers(OWNER)
+    )
+    return read.json()["next_step"]  # type: ignore[no-any-return]
+
+
+def _done_at_amazon(amz: AmzWorld, made: Made, *, buyable: bool = True) -> None:
+    """The seller did the step in Seller Central: Amazon shows the item with no error."""
+    (key,) = [k for k in amz.state.spapi_items if k[1] == _sku(amz.pub, made)]
+    amz.state.spapi_items[key]["issues"] = []
+    if buyable:
+        amz.state.spapi_get[key[1]] = "buyable"
+
+
+@pytest.mark.parametrize("buyable", [True, False])
+async def test_a_barcode_changed_in_seller_central_ends_the_step(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch, buyable: bool
+) -> None:
+    made = await _refused_later(api, amz, monkeypatch, ("100980", BARCODE))
+    await _sync(amz.pub, made.listing_id)  # Amazon still shows it
+    assert [path for path, _code in _open_errors(amz, made)] == ["facts.identifier"]
+    assert "Seller Central" in (await _step(api, amz, made))["text"]
+
+    _done_at_amazon(amz, made, buyable=buyable)
+    await _sync(amz.pub, made.listing_id)
+    assert _open_errors(amz, made) == []
+    assert (await _step(api, amz, made))["text"] == ""
+
+
+async def test_a_listing_stopped_for_its_barcode_goes_on_with_a_new_text(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal names no attribute, so it stops the listing and no read follows: the step says
+    how it goes on."""
+    made = await _refused_later(api, amz, monkeypatch, ("100980", []))
+    assert amz.pub.listing(made.listing_id)["status"] == "failed"
+    text = (await _step(api, amz, made))["text"]
+    assert "Change the barcode in Seller Central. Then edit the text" in text
+
+    _done_at_amazon(amz, made)
+    before = amz.writes()
+    newer = await edited(api, amz.world, made)
+    assert (await _approve(api, amz, newer))["http_status"] == 200
+    await _send(api, amz, newer)
+    assert amz.writes() == before + 1
+    assert BARCODE[0] not in _patched(amz)
+    await _sync(amz.pub, made.listing_id)
+    assert amz.pub.listing(made.listing_id)["marketplace_state"] == "live"
+    assert _open_errors(amz, made) == []
+    assert (await _step(api, amz, made))["text"] == ""
