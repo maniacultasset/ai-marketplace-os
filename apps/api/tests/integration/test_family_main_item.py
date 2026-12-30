@@ -5,6 +5,7 @@ is on sale."""
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -15,10 +16,12 @@ from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .imports_support import run_job
 from .review_support import OWNER
+from .test_corrected_fact_resend import _approve
 from .test_family_long_path import _next
 from .test_family_stop_points import Family, Line, _new, line
 from .test_family_third_send import _press, _step
-from .test_first_refusals import _committed_rows
+from .test_first_refusals import _close, _committed_rows
+from .test_question_closes_with_refusal import _asked
 from .test_status_sync_job import _hours_to_next_read
 from .test_status_sync_not_buyable import _sync
 from .test_unanswered_send_reads import _later
@@ -31,6 +34,7 @@ START = "Amazon refused the main item of this listing, and no size is on sale no
 SEND = "edit the text and save it as a new version, and approve and send it. Kuinn keeps looking."
 MAIN = f"{START}First open the problem to see what is wrong. Then {SEND}"
 MAIN_TASK = f"{START}First do what the open task says. Then {SEND}"
+MAIN_QUESTION = f"{START}First answer the open question. Then {SEND}"
 MAIN_FIX = f"{START}Kuinn has a fix ready. To send it, {SEND}"
 
 
@@ -193,6 +197,45 @@ async def test_an_approval_the_marketplace_asks_for_opens_its_task_and_the_reads
     _sizes_are(amz, one, "buyable")
     assert await _later(amz.pub, one.made) == ["listing_status_sync"]
     assert _is(amz, one) == ("published", None, "live")
+
+
+async def test_after_its_task_the_step_sends_the_family_again(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = await _refused_late(api, amz, monkeypatch, {"code": "18299"})
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN_TASK)
+    (task,) = await _asked(api, amz)
+    await _close(api, amz, task)
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN)
+    await _next(api, amz, one)
+    line.asked.clear()
+    await _press(api, amz, one.made)
+    assert line.count("PATCH") == one.once() and line.count() == {}
+
+
+async def test_a_question_about_the_main_item_goes_out_with_its_answer(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer makes the new version, so the page goes on with that one."""
+    one = await _refused_late(
+        api, amz, monkeypatch, {"code": "90220", "attributeNames": ["department"]}
+    )
+    assert _tasks(amz, one) == [("missing_fact", "open")]
+    assert await _step(api, amz, one.made) == ("live", "none", MAIN_QUESTION)
+    (task,) = await _asked(api, amz)
+    got = await api.post(
+        f"/api/v1/tasks/{task}/answer",
+        headers={**amz.world.headers(OWNER), "Idempotency-Key": str(uuid.uuid4())},
+        json={"value": "men"},
+    )
+    assert got.status_code == 200, got.text
+    row = amz.pub.listing(one.made.listing_id)
+    assert row["status"] == "validated" and row["current_version_id"] != one.made.version_id
+    one.made = replace(one.made, version_id=row["current_version_id"])
+    assert (await _approve(api, amz, one.made))["http_status"] == 200
+    line.asked.clear()
+    await _press(api, amz, one.made)
+    assert line.count("PATCH") == one.once() and line.count() == {}
 
 
 async def test_a_value_kuinn_can_correct_goes_out_with_the_version_a_person_sends(
