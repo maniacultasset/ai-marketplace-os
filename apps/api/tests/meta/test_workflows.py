@@ -34,9 +34,9 @@ REQUIRED_CHECKS = {job for jobs in PR_FILES.values() for job in jobs}
 # The api suite's two shards (tests/support/shard.py): the same services, steps and env.
 API_TEST_JOBS = ("api-tests", "api-tests-integration")
 TIMEOUTS = {"ci-api.yml": 15, "contracts.yml": 10, "ci-meta.yml": 5, PUSH_FILE: 5, PUBLISH_FILE: 10}
-# Per-job exceptions: the api suite with coverage outgrew 15 min on the runner (S13b); since S26
-# each of its two shards aims at ~25 min, capped at 55 (headroom for a slow runner; the shards reached 36-40 min by wave D).
-JOB_TIMEOUTS = {("ci-api.yml", "api-tests"): 75, ("ci-api.yml", "api-tests-integration"): 75}
+# Per-job exceptions: the api suite with coverage outgrew 15 min on the runner (S13b). Each of its
+# two shards (S26) takes 48 to 64 min on a fast runner and up to 1.7 times that on a slow one.
+JOB_TIMEOUTS = {("ci-api.yml", "api-tests"): 120, ("ci-api.yml", "api-tests-integration"): 120}
 ENV_JOBS = {
     "api-lint": "mos_test",
     "api-typecheck": "mos_test",
