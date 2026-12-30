@@ -49,6 +49,34 @@ async def test_accepted_put_with_scalar_issue_names_succeeds(
     assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
+async def test_a_field_taken_with_a_warning_is_a_taken_field(
+    api: httpx.AsyncClient, amz: AmzWorld
+) -> None:
+    """The marketplace takes the listing and warns about one named field: the send is accepted and
+    the field's stored result is a success with no error on it."""
+    made = await approved(amz.pub)
+    sku = _sku(amz, made.listing_id)
+    warning = {
+        "code": "W1",
+        "message": "The name could be longer.",
+        "severity": "WARNING",
+        "attributeNames": ["item_name"],
+    }
+    await amz.control(spapi_issues={sku: [warning]})
+    item = await publish_one(api, amz.pub, made)
+    await _run(item["job_id"])
+    job = amz.pub.job(item["job_id"])
+    assert job["status"] == "succeeded", (job["status"], job["error_code"])
+    assert amz.state.submissions == 1
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
+    stored = amz.pub.rows(
+        "SELECT status, error_json FROM publish_field_results WHERE listing_id = %s"
+        " AND field = 'content.title'",
+        [made.listing_id],
+    )
+    assert stored == [("succeeded", None)]
+
+
 async def test_applied_put_with_unreadable_reply_is_read_before_retry(
     api: httpx.AsyncClient, amz: AmzWorld
 ) -> None:

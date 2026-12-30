@@ -158,7 +158,13 @@ async def _field_rows(
             listing_item_id=item_ids[r.seller_sku],
             field=r.field,
             status=r.status,
-            error_json=None if r.error is None else r.error.model_dump(mode="json"),
+            # a field taken with a warning has an error in the answer and none in its row
+            # (`ck_publish_field_results_error_json`): the next status read tells the warning
+            error_json=(
+                r.error.model_dump(mode="json")
+                if r.status == "failed" and r.error is not None
+                else None
+            ),
             marketplace_code=None if r.error is None else r.error.raw_code,
         )
         for r in decision.field_rows
