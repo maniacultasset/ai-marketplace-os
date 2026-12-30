@@ -4,8 +4,8 @@ has, the writes of each SKU, the listing's status, what the seller reads as the 
 whether the marketplace shows what was sent.
 
 A size is added to a family that was sent with the product file (`POST /products/bulk`): one row
-with the style in `parent_style_id`. The size form refuses such a family. The new size goes out with
-the next approved version."""
+with the style in `parent_style_id`. The new size goes out with the next approved version. The size
+form does not do it: it takes no style split by colour, and none the marketplace has."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 from app.core.config import get_settings
+from psycopg.types.json import Jsonb
 
 from . import failure_support
 from .conftest import LOCAL_HOSTS
@@ -105,6 +106,16 @@ async def _next(api: httpx.AsyncClient, amz: AmzWorld, one: Family) -> None:
     one.made = await edited(api, amz.world, one.made)
     done = await _approve(api, amz, one.made)
     assert (done["http_status"], done["listing_status"]) == (200, "approved")
+
+
+async def _by_form(api: httpx.AsyncClient, amz: AmzWorld, one: Family) -> tuple[int, str]:
+    got = await api.post(
+        f"/api/v1/products/{amz.pub.listing(one.made.listing_id)['product_id']}/size-run",
+        headers=amz.world.headers(OPERATOR),
+        json={"sizes": ["XXL"]},
+    )
+    assert got.status_code >= 400, got.text
+    return got.status_code, got.json()["error"]["type"]
 
 
 def _shown(amz: AmzWorld, one: Family, mode: str, units: int) -> None:
@@ -199,6 +210,13 @@ async def test_the_whole_life_of_a_family(
     line.asked.clear()
     added = await _add_size(api, amz, one)
     assert _is(amz, one.made) == ("published", None, "live") and line.asked == []
+    # nothing on the listing says so yet: the version on sale is not sent again, a new one goes
+    assert await _step(api, amz, one.made) == LIVE
+    again = await publish_one(api, amz.pub, one.made)
+    assert (again["http_status"], again["error"]["error_code"]) == (
+        409,
+        "INVALID_STATUS_TRANSITION",
+    )
     await _next(api, amz, one)
     await _press(api, amz, one.made)
     assert line.count() == {added: 1} and line.count("PATCH") == one.once(added)
@@ -250,14 +268,39 @@ async def test_a_family_that_starts_with_a_refused_size(
     assert await _against(api, amz, one) == {sku: {} for sku in one.sizes}
 
 
-async def test_the_size_form_refuses_a_family_that_was_sent(
+@pytest.mark.parametrize("sent", [False, True], ids=["not sent", "sent"])
+async def test_the_size_form_takes_no_style_split_by_colour(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, sent: bool
+) -> None:
+    """Its sizes come with the product file, also before the first send."""
+    one = await _new(amz)
+    if sent:
+        await _press(api, amz, one.made)
+    got = await _by_form(api, amz, one)
+    assert got == (422, "VARIATION_INVALID")
+
+
+async def test_the_size_form_is_closed_once_the_marketplace_has_the_family(
     api: httpx.AsyncClient, amz: AmzWorld, line: Line
 ) -> None:
+    """A style of sizes alone: the form is for it, and stops at the listing."""
     one = await _new(amz)
     await _press(api, amz, one.made)
-    got = await api.post(
-        f"/api/v1/products/{amz.pub.listing(one.made.listing_id)['product_id']}/size-run",
-        headers=amz.world.headers(OPERATOR),
-        json={"sizes": ["M"]},
-    )
-    assert got.status_code in (409, 422), got.text
+    assert _is(amz, one.made)[0] == "published"
+    chart = {"unit": "cm", "rows": [{"size": "XXL", "chest": 120}]}
+    fact = {
+        "value": "XXL",
+        "normalized": chart,
+        "source": "seller",
+        "captured_via": "form",
+        "updated_at": "2026-10-05T00:00:00Z",
+    }
+    with amz.pub.conn.transaction():
+        amz.pub.conn.execute("SET LOCAL session_replication_role = replica")
+        amz.pub.conn.execute(
+            "UPDATE products SET variation_theme = 'size', attributes = attributes || %s "
+            "WHERE sku = %s",
+            [Jsonb({"size_measurements": fact}), one.parent],
+        )
+    got = await _by_form(api, amz, one)
+    assert got == (409, "INVALID_STATUS_TRANSITION")

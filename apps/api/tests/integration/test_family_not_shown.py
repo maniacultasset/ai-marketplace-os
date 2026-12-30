@@ -17,6 +17,7 @@ from .test_family_long_path import _refuses, _takes_all
 from .test_family_stop_points import Family, Line, _new, line
 from .test_family_third_send import _press
 from .test_first_refusals import _sku
+from .test_publish_identifiers import _new_version
 from .test_status_sync_gone import _alerts
 from .test_status_sync_job import _hours_to_next_read
 from .test_status_sync_not_buyable import _sync
@@ -177,3 +178,23 @@ async def test_a_refused_size_stays_refused_and_is_not_called_accepted(
     same = ("status", "status_reason", "marketplace_state", "marketplace_state_changed_at")
     assert {k: after[k] for k in same} == {k: before[k] for k in same}
     assert (await publish_one(api, amz.pub, one.made))["http_status"] == 409
+
+
+async def test_a_size_refused_again_is_never_called_accepted(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused in the first send and in the one of the next version, which closed the first."""
+    one = await _new(amz)
+    refused = one.sizes[1]
+    _refuses(amz, monkeypatch, refused)
+    await _press(api, amz, one.made)
+    one.made = await _new_version(amz.pub, one.made)
+    await _press(api, amz, one.made)
+    assert line.count() == one.once() | {refused: 2}
+    for sku in one.sizes:
+        amz.state.spapi_get[sku] = "discoverable"
+    _answered_ago(amz, one, 25)
+    for _ in range(2):
+        await _sync(amz.pub, one.made.listing_id)
+    assert _states(amz, one)[refused] == "rejected"
+    assert _alerts(amz.pub, one.made.listing_id) == []

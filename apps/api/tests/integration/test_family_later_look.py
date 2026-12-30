@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from app.core.config import get_settings
 
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
@@ -21,6 +22,22 @@ from .test_unanswered_send_reads import READER, WRITER, _gap, _later, _near, _st
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz", "line"]
+
+
+@pytest.fixture(autouse=True)
+def _on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A listing that was on sale is read every day, so a look finds its place there."""
+    _health(monkeypatch, "on")
+
+
+def _health(monkeypatch: pytest.MonkeyPatch, switch: str) -> None:
+    import app.services.status_sync_outcome as outcome
+    import app.workers.periodic as periodic
+    import app.workers.status_sync as worker
+
+    settings = get_settings().model_copy(update={"listing_health_enabled": switch})
+    for module in (outcome, periodic, worker):
+        monkeypatch.setattr(module, "get_settings", lambda: settings)
 
 
 async def _lost(api: httpx.AsyncClient, amz: AmzWorld, line: Line, one: Family, sku: str) -> None:
@@ -105,6 +122,20 @@ async def test_an_added_size_that_never_shows_waits_for_a_person(
     await _press(api, amz, one.made)  # and sent again
     _published(amz, one)
     assert line.asked == [("PUT", late)]
+
+
+async def test_with_no_daily_read_a_person_goes_on_with_the_send(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daily read is off, so a family that was on sale gets no look. Publish works as told."""
+    one, late = await _added_late(api, amz, line, sold=True)
+    _health(monkeypatch, "off")
+    del amz.state.spapi_get[late]
+    assert WRITER not in await _later(amz.pub, one.made)
+    assert _state(amz.pub, one.made)[2][-1] == "pending" and line.asked == []
+    await _press(api, amz, one.made)
+    _published(amz, one)
+    assert line.asked == []
 
 
 async def test_a_look_that_fails_counts_and_the_next_one_is_made(
