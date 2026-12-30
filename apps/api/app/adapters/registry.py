@@ -89,6 +89,16 @@ def adds_sizes(marketplace: Marketplace | str) -> bool:
     return Marketplace(marketplace) is Marketplace.AMAZON
 
 
+def update_rule(marketplace: Marketplace | str) -> Any:
+    """The marketplace's pure rule of what an update carries (`judge_update`, `held_again`:
+    `adapters.updates`), or None where an update carries every field."""
+    if Marketplace(marketplace) is Marketplace.AMAZON:
+        from app.adapters.amazon import held
+
+        return held
+    return None
+
+
 def live_url(marketplace: Marketplace | str, external_id: str | None) -> str | None:
     """The public product page of a live item, built by its adapter (DATABASE.md:757); None when
     the adapter cannot build one. Flipkart: a product page needs a slug and the FSN, which the

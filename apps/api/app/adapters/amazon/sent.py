@@ -386,6 +386,26 @@ def _judge(name: str, sent: Any, read: Any) -> Answer:
     return left[0] in right
 
 
+def judge_value(name: str, sent: Any, read: Any) -> bool:
+    """Whether Amazon shows this very value: of a text all of it and no more, elsewhere as
+    `compare` judges it."""
+    if name not in _FIRST:
+        return _judge(name, sent, read) is True
+    ours = _entries(sent)
+    languages = frozenset(tag for e in ours if (tag := _language(e)) is not None)
+    left, right = _strings(ours), _strings(_entries(read, languages))
+    return bool(left) and left == right
+
+
+def texts_shown(sent: Any, read: Any) -> bool:
+    """Whether Amazon shows these texts letter by letter, so to send them again changes nothing."""
+
+    def exact(value: Any) -> list[tuple[Any, Any]]:
+        return [(e.get("value"), _language(e)) for e in _entries(value) if isinstance(e, Mapping)]
+
+    return bool(read) and exact(sent) == exact(read)
+
+
 def _held(attributes: Mapping[str, Any], content: Mapping[str, Any], name: str) -> Any:
     """What the read says of `name`: the attribute, else the content value taken from it."""
     value = attributes.get(name)
@@ -477,7 +497,7 @@ def _photos(
     return out
 
 
-def _price_of(offer: Any, key: str) -> Decimal | None:
+def price_of(offer: Any, key: str) -> Decimal | None:
     """`our_price` or `maximum_retail_price` of the offer every buyer sees."""
     for entry in _entries(offer):
         if not isinstance(entry, Mapping) or entry.get("audience") not in (None, "ALL"):
@@ -492,25 +512,32 @@ def _price_of(offer: Any, key: str) -> Decimal | None:
     return None
 
 
+def money_text(value: Decimal) -> str:
+    return f"{value:.2f}".removesuffix(".00")
+
+
 def _money(value: Decimal | None) -> list[str]:
-    if value is None:
-        return []
-    return [f"{value:.2f}".removesuffix(".00")]
+    return [] if value is None else [money_text(value)]
 
 
-def _prices(sent: Any, read: Any, offers: Any) -> list[SentField]:
+def _prices(sent: Any, read: Any, offers: Any, held: Mapping[str, Any]) -> list[SentField]:
+    """`held`: the halves an update left as Amazon has them, with what Kuinn sent before; with no
+    value that is not known, and the row says so."""
     out = []
     for path, key, field, label in (
         ("price", c.OUR_PRICE, "facts.selling_price", "Price"),
         ("mrp", c.MRP_FIELD, "facts.mrp", "MRP"),
     ):
-        ours, theirs = _price_of(sent, key), _price_of(read, key)
+        ours, theirs = price_of(sent, key), price_of(read, key)
+        kept = held.get(path)
+        if kept is not None:
+            ours = _number(_mapping(kept).get("value"))
         if theirs is None and path == "price":
             theirs = offer_price(offers)
-        if ours is None:
+        if ours is None and kept is None:
             continue
         result: SentResult = "not_known"
-        if theirs is not None:
+        if theirs is not None and ours is not None:
             result = "same" if ours == theirs else "different"
         out.append(
             SentField(
@@ -545,8 +572,14 @@ def compare(
     rank = {f"{ATTRIBUTE}{name}": place for place, name in enumerate(_FIRST)}
     out = sorted(judged, key=lambda f: (rank.get(f.path, len(rank)), f.label, f.path))
     out += _photos(photos, read, offers, paths)
-    if c.OFFER_ATTRIBUTE in ours:
-        out += _prices(ours[c.OFFER_ATTRIBUTE], read.get(c.OFFER_ATTRIBUTE), offers)
+    held, unknown = _mapping(record.get("held")), record.get("unknown")
+    if c.OFFER_ATTRIBUTE in ours or held:
+        out += _prices(ours.get(c.OFFER_ATTRIBUTE), read.get(c.OFFER_ATTRIBUTE), offers, held)
+    lost = [n for n in unknown if isinstance(n, str)] if isinstance(unknown, list) else []
+    for name in lost:  # Kuinn has no record of it, so it did not send it
+        path = f"{ATTRIBUTE}{name}"
+        there = texts_of(path, read[name]) if read.get(name) else []
+        out.append(_field(path, "not_known", (), there, alertable=False, paths=paths.get(name, ())))
     kind = record.get(PRODUCT_TYPE)
     if full and isinstance(kind, str):
         theirs = shown.get(PRODUCT_TYPE)
@@ -563,7 +596,7 @@ def compare(
             )
         )
     if full:
-        out += _added(ours, photos, read)
+        out += _added({**ours, **dict.fromkeys(lost)}, photos, read)
     return out
 
 

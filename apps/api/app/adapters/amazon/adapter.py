@@ -233,6 +233,7 @@ class _Planned:
 
 class AmazonAdapter(MarketplaceAdapter):
     one_by_one = True
+    keeps_outside = True
 
     def __init__(
         self,
@@ -644,7 +645,7 @@ class AmazonAdapter(MarketplaceAdapter):
             merged[path] = FieldResult(field=path, status="failed", error=problem)
         if outcome.applied and "listing" not in merged:
             # the item was taken: its older refusal is over, so no later retry sends it again
-            over = [p for p in asked if p not in scope]
+            over = [p for p in asked if p not in scope and p not in choice.left]
             merged.update({p: FieldResult(field=p, status="succeeded") for p in over})
         outcome.item = outcome.item.model_copy(
             update={"fields": sorted(merged.values(), key=lambda f: f.field)}
