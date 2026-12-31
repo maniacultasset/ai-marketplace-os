@@ -598,6 +598,48 @@ async def test_an_exhausted_adopted_row_records_only_its_diff_paths(
     assert seen == [("content.title",)]
 
 
+async def test_a_new_attempt_checks_its_pins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = _prep(("content.title",)), _prep(("content.title",))
+    first.open_row = _open_row()
+    for prep in (first, second):
+        prep.facts = prep.approve_digest = b"pinned"
+        prep.images = []
+    planned: list[Any] = []
+
+    async def closed(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def no_urls(*_a: Any, **_k: Any) -> dict[Any, str]:
+        return {}
+
+    async def again(*_a: Any, **_k: Any) -> Any:
+        return second
+
+    class _PlannedError(Exception):
+        pass
+
+    def plan(_ctx: Any, prep: Any, _payload: Any) -> Any:
+        planned.append(prep)
+        raise _PlannedError
+
+    monkeypatch.setattr(publish, "_image_urls", no_urls)
+    monkeypatch.setattr(publish, "_resolve_open", closed)
+    monkeypatch.setattr(publish, "_read", again)
+    monkeypatch.setattr(publish, "_plan_new", plan)
+    args: Any = (CTX, first, _payload(), None, BufferedSink())
+    with pytest.raises(_PlannedError):
+        await publish._publish(*args)
+    assert planned == [second]  # the same facts: it goes on
+
+    second.facts = b"other"
+    with pytest.raises(JobFailed) as exc:
+        await publish._publish(*args)
+    assert _code(exc) is ErrorCode.FACTS_CHANGED_SINCE_APPROVAL
+    assert planned == [second]
+
+
 # ---- review finding 2: a removal fails the job, with its own message ----
 
 

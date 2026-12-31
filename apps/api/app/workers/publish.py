@@ -1415,6 +1415,7 @@ async def _publish(
         began = prep.began
         prep = await _read(ctx, payload)  # the row is resolved: plan the next attempt afresh
         prep.began = began
+        await _check_pins(ctx, prep)
     prep.trigger = payload.trigger
     module = repairer(prep.listing.marketplace)
     if payload.trigger == "resolution" and module is not None and prep.repairs:

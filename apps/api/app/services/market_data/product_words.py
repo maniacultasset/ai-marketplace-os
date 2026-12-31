@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from functools import lru_cache
 from types import MappingProxyType
 from typing import Final
 
@@ -90,14 +91,23 @@ NEGATIONS: Final = frozenset({"not", "no", "non", "without"})
 NAME_WORDS_MAX: Final = 6
 MANY_FROM: Final = 3  # `gas` stays `gas`
 NOT_MANY: Final = frozenset({"shorts"})  # `short` is another word
+# how much longer a text may be in its folded form
+FOLD_ROOM: Final = 200
+# one read asks for the words of the same texts many times: each is folded once
+TEXTS_KEPT: Final = 256
+WORDS_KEPT: Final = 2048
 
 _WORD: Final = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 
+@lru_cache(maxsize=TEXTS_KEPT)
+def _tokens(text: str) -> tuple[str, ...]:
+    folded = fold(text)[: len(text) + FOLD_ROOM]
+    return tuple(_WORD.findall(folded.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")))
+
+
 def tokens(text: object) -> list[str]:
-    if not isinstance(text, str):
-        return []
-    return _WORD.findall(fold(text).replace("\N{RIGHT SINGLE QUOTATION MARK}", "'"))
+    return list(_tokens(text)) if isinstance(text, str) else []
 
 
 def single(word: str) -> str:
@@ -190,6 +200,7 @@ def places(words: Sequence[str], wanted: Sequence[str]) -> list[int]:
 # ---- brand names ----
 
 
+@lru_cache(maxsize=WORDS_KEPT)
 def squash(name: str) -> str:
     """The letters and digits of a name alone, so that two ways to write it are one."""
     return "".join(ch for ch in fold(name) if ch.isalnum())

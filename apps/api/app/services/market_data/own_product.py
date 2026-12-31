@@ -23,6 +23,7 @@ itself does not say.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from app.adapters.market import TEXT_MAX, clean_market_text
+from app.adapters.market import TEXT_MAX, TITLE_MAX, clean_market_text
 from app.core.category_registry import registry, row
 from app.core.resolved_facts import ProductFacts, ResolvedFact, is_unconfirmed_ai
 from app.services.market_data.fact_words import plain_words
@@ -112,12 +113,21 @@ def _fibres(value: Sequence[Any]) -> str | None:
     return ", ".join(said) or None
 
 
+def _short(value: object, cap: int) -> str | None:
+    """The seller's text at a length the comparison works with, in both of its written forms."""
+    if isinstance(value, str):
+        value = " ".join(value.split())  # a line break parts two words
+    text = clean_market_text(value, cap)
+    plain = unicodedata.normalize("NFKC", text or "")
+    return text if len(plain) <= 2 * cap else clean_market_text(plain, cap)
+
+
 def _said(fact: str, value: object) -> str | None:
     """The seller's value as a short text, or None when it says nothing."""
     if fact == "gsm" and (weight := gsm_number(value)) is not None:
         return f"{weight} GSM"
     text = _fibres(value) if isinstance(value, list) else value
-    return clean_market_text(text, TEXT_MAX)
+    return _short(text, TEXT_MAX)
 
 
 def _one(attributes: Mapping[str, ResolvedFact], fact: str, saved_at: datetime) -> OwnFact:
@@ -201,8 +211,10 @@ def own_product(
     describing = {}
     for key in DESCRIBING:
         value = facts.attributes.get(key)
-        if value is not None and not is_unconfirmed_ai(value) and isinstance(value.resolved, str):
-            describing[key] = value.resolved
+        if value is None or is_unconfirmed_ai(value):
+            continue
+        if (text := _short(value.resolved, TITLE_MAX)) is not None:
+            describing[key] = text
     return OwnProduct(
         facts=MappingProxyType(found),
         gender=_gender(facts),
