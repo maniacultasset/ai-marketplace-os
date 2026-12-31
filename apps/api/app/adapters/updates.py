@@ -36,7 +36,8 @@ class PastSend:
     """SKU -> the fields Amazon refused; None: it refused none. A SKU that is not named got no
     word, so what Amazon took of it is not sure."""
     unsure: frozenset[str] = frozenset()
-    """The fields a later read refused without saying of which item."""
+    """The fields a later read refused. Amazon took them at first and can still have them, and in a
+    family it does not say of which item."""
     silent: frozenset[str] = frozenset()
     """The SKUs that went out with this send and got no answer."""
 
@@ -51,6 +52,7 @@ class UpdateChoice:
     held: Mapping[str, Held]
     left_out: Mapping[str, Mapping[str, Any]]
     """SKU -> attribute (`price` and `mrp` apart, a photo by its slot) -> `{value, since, paths}`,
-    or `{unknown, paths}`: for the file of the send."""
+    or `{unknown, paths}`: for the file of the send. `maybe`: the other values of Kuinn that can be
+    there, when Amazon showed none that could be read."""
     dropped: Mapping[str, list[str]]
     """SKU -> what Amazon had from Kuinn and this version no longer has."""

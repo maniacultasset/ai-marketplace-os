@@ -351,17 +351,19 @@ def test_the_half_that_did_not_change_keeps_its_old_value_in_the_file() -> None:
             {"mrp": "440"},
             ErrorCode.PRICE_ABOVE_MRP,
             "facts.selling_price",
-            "The new price is above the MRP on Amazon (440). Change the MRP in Seller Central or "
-            "lower the price, then publish again. Nothing was sent, and your listing on Amazon did "
-            "not change.",
+            "The new price is above the MRP on Amazon (440). Change the MRP in Seller Central, then "
+            "publish again. Or lower the price in Kuinn, change at least one word of the text, save "
+            "it, get it approved and publish. Nothing was sent, and your listing on Amazon did not "
+            "change.",
         ),
         (
             _kuinn(mrp="499"),
             {"price": "500.50"},
             ErrorCode.PRICE_ABOVE_MRP,
             "facts.mrp",
-            "The new MRP is below the price on Amazon (500.50). Lower the price in Seller Central or "
-            "raise the MRP, then publish again. Nothing was sent, and your listing on Amazon did "
+            "The new MRP is below the price on Amazon (500.50). Lower the price in Seller Central, "
+            "then publish again. Or raise the MRP in Kuinn, change at least one word of the text, "
+            "save it, get it approved and publish. Nothing was sent, and your listing on Amazon did "
             "not change.",
         ),
     ],
@@ -612,6 +614,88 @@ def test_what_amazon_did_not_surely_take(
     request = set(_request(ours, _judge(ours, sends, _amazon(OLD, **shown), published=OLD)))
     assert goes | {TITLE} <= request
     assert not stays & request
+
+
+# ---- a value a later read refused: it was taken at first, so it can still be there ----
+
+DOUBT = frozenset({"facts.selling_price", "content.title"})
+REFUSED = _took(LOWER, operation="update", unsure=DOUBT, at=datetime(2026, 12, 5, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    ("ours", "shown", "goes"),
+    [
+        pytest.param(OLD, {"price": "449", TITLE: "A new title"}, {OFFER, TITLE}, id="put back"),
+        pytest.param(OLD, {"price": "399", TITLE: "Theirs"}, set(), id="put back, set there"),
+        pytest.param(OLD, {"price": None, "mrp": None, TITLE: None}, {OFFER, TITLE}, id="none"),
+        pytest.param(LOWER, {"price": "449", TITLE: "A new title"}, set(), id="as it was refused"),
+        pytest.param(LOWER, {"price": "399", TITLE: "Theirs"}, set(), id="set there"),
+        pytest.param(LOWER, {}, {OFFER, TITLE}, id="the older one is back there"),
+        pytest.param(
+            _kuinn(price="429", title="Third"),
+            {"price": "399", TITLE: "Theirs"},
+            {OFFER, TITLE},
+            id="changed again",
+        ),
+    ],
+)
+def test_a_value_a_later_read_refused(
+    ours: AdapterListing, shown: dict[str, Any], goes: set[str]
+) -> None:
+    ours = _more(ours)
+    choice = _judge(ours, [REFUSED, _took(OLD)], _amazon(OLD, **shown), published=LOWER)
+    request = _request(ours, choice)
+    assert set(request) == {TEXT, *goes}
+    kept = choice.left_out[SKU]
+    if OFFER not in goes:  # the value of this version, and the day it went out
+        price, at = ("449.0", REFUSED.at) if _is_lower(ours) else ("499.0", AT)
+        assert at is not None
+        assert kept["price"] == {
+            "value": price,
+            "since": at.isoformat(),
+            "paths": ["facts.selling_price"],
+        }
+
+
+def _is_lower(item: AdapterListing) -> bool:
+    return {f.selling_price for f in item.unit_facts.values()} == {Decimal("449")}
+
+
+def _more(item: AdapterListing) -> AdapterListing:
+    """The same version with another description, so that something goes."""
+    content = item.listing.content.model_copy(update={"description": "Other words."})
+    return replace(item, listing=item.listing.model_copy(update={"content": content}))
+
+
+def test_a_refused_value_that_cannot_be_read_there_is_not_forgotten() -> None:
+    """The price is in the offers list only: the file names both, and the next update decides."""
+    third = _more(OLD)
+    first = _judge(
+        third,
+        [REFUSED, _took(OLD)],
+        _amazon(OLD, price=None, mrp=None, listed="449"),
+        published=LOWER,
+    )
+    assert OFFER not in _request(third, first)
+    price = first.left_out[SKU]["price"]
+    assert (price["value"], price["maybe"]) == ("499.0", ["449.0"])
+    sends = [_took(third, choice=first), REFUSED, _took(OLD)]
+    for there, pair in (("449", (499, 999)), ("399", None)):
+        choice = _judge(OLD, sends, _amazon(OLD, price=there), published=third)
+        assert _pair(_request(OLD, choice)) == pair
+
+
+@pytest.mark.parametrize("photos", [(1, 2, 3), (1, 9, 3)], ids=["put back", "as it was refused"])
+def test_a_photo_a_later_read_refused_goes_once(photos: tuple[int, ...]) -> None:
+    """Amazon's copy cannot be compared, so which one it has is not known."""
+    slot = "other_product_image_locator_1"
+    refused = _took(_kuinn(photos=(1, 9, 3)), operation="update", unsure=frozenset({"images[1]"}))
+    ours = _kuinn(photos=photos)
+    first = _judge(ours, [refused, _took(OLD)], _amazon(OLD), published=ours)
+    assert set(_request(ours, first)) == {slot}
+    after = _kuinn(photos=photos, title="A new title")
+    sends = [_took(ours, choice=first), refused, _took(OLD)]
+    assert set(_request(after, _judge(after, sends, _amazon(OLD), published=ours))) == {TITLE}
 
 
 def test_what_was_left_out_is_known_even_when_that_send_was_refused() -> None:

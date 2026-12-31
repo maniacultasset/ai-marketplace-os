@@ -185,7 +185,6 @@ from app.services.submission_store import (
     BufferedSink,
     FamilyFile,
     read_family,
-    read_judged,
     read_not_there,
     read_sent,
     snapshot_bytes,
@@ -1059,7 +1058,7 @@ async def _judged_again(
     does not say it is judged anew, never taken for "everything"."""
     if row.operation == "create" or prep.only is not None or not adapter.keeps_outside:
         return None
-    file = await read_judged(get_storage(), row.payload_storage_key)
+    file = await publish_update.kept(row.payload_storage_key)
     if file is not None:
         return publish_update.again(prep.listing.marketplace, item, _fields_for(item), file)
     return await _judged(ctx, prep, adapter, item, row.operation, per_sku, adding)
