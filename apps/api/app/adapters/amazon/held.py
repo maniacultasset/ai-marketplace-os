@@ -65,15 +65,17 @@ from app.adapters.base import PRICE_PATHS, AdapterListing, Held, SellerFacts, wh
 from app.adapters.snapshots import SnapshotRead
 from app.adapters.updates import PastSend, UpdateChoice, UpdateStoppedError
 
+# a value changed on the product makes the approval old, and a version is approved once only: so the
+# way in Kuinn needs a new version, which only a change of the text makes
 PRICE_ABOVE_MESSAGE: Final = (
-    "The new price is above the MRP on Amazon ({amount}). Change the MRP in Seller Central or "
-    "lower the price, then publish again. Nothing was sent, and your listing on Amazon did not "
-    "change."
+    "The new price is above the MRP on Amazon ({amount}). Change the MRP in Seller Central, then "
+    "publish again. Or lower the price in Kuinn, change at least one word of the text, save it, "
+    "get it approved and publish. Nothing was sent, and your listing on Amazon did not change."
 )
 MRP_BELOW_MESSAGE: Final = (
-    "The new MRP is below the price on Amazon ({amount}). Lower the price in Seller Central or "
-    "raise the MRP, then publish again. Nothing was sent, and your listing on Amazon did not "
-    "change."
+    "The new MRP is below the price on Amazon ({amount}). Lower the price in Seller Central, then "
+    "publish again. Or raise the MRP in Kuinn, change at least one word of the text, save it, get "
+    "it approved and publish. Nothing was sent, and your listing on Amazon did not change."
 )
 PRICE_UNREAD_MESSAGE: Final = (
     "Kuinn could not read the price of this listing on Amazon, so nothing was sent. Change the "

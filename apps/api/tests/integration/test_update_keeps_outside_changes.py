@@ -25,7 +25,7 @@ from app.workers.publish_update import GONE_MESSAGE, NOTHING_NEW_MESSAGE
 
 from .conftest import LOCAL_HOSTS
 from .failure_support import RETRYABLE_CODE, AmzWorld, amz
-from .publish_support import approved, retry
+from .publish_support import approved, publish_one, retry
 from .review_support import OPERATOR, OWNER, Made, edited, open_issue
 from .test_corrected_fact_resend import ORIGIN, _approve, _correct
 from .test_family_stop_points import Family, Line, _new, line
@@ -397,6 +397,47 @@ async def test_a_pair_that_does_not_fit_stops_until_one_side_moves(
 
     await amz.control(spapi_price={sku: step})  # as the sentence says, in Seller Central
     await _send(api, amz, newer)
+    assert _outcomes(amz, made)[-1] == (1, "update", "accepted", None)
+    assert _amounts(amz, sku) == then
+
+
+@pytest.mark.parametrize("half", ["price", "mrp"])
+async def test_the_step_in_kuinn_after_a_pair_that_does_not_fit(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, half: str
+) -> None:
+    """The other way the sentence names, done in its order: the value, the text, the approval."""
+    made, sku = await _on_sale(api, amz)
+    price, _mrp = _amounts(amz, sku)
+    if half == "price":
+        await _correct(api, amz, made, selling_price=f"{price - 10:.2f}")
+        await amz.control(spapi_price={sku: {"mrp": str(price - 20)}})
+        fix, then = {"selling_price": f"{price - 30:.2f}"}, (price - 30, price - 20)
+    else:
+        await _correct(api, amz, made, mrp=f"{price + 10:.2f}")
+        await amz.control(spapi_price={sku: {"our_price": str(price + 20)}})
+        fix, then = {"mrp": f"{price + 40:.2f}"}, (price + 20, price + 40)
+    stopped = await _next(api, amz, made)
+    _status, code, words = _said(amz, await _send(api, amz, stopped))
+    step = "lower the price" if half == "price" else "raise the MRP"
+    assert code == "PRICE_ABOVE_MRP"
+    assert (
+        f"Or {step} in Kuinn, change at least one word of the text, save it, get it approved and "
+        "publish." in words
+    )
+
+    # the value alone is not enough: the approval was for the old one
+    same = await _correct(api, amz, stopped, **fix)
+    assert same.version_id == stopped.version_id
+    again = await publish_one(api, amz.pub, same)
+    await _run(again["job_id"])
+    assert amz.pub.job(again["job_id"])["error_code"] == "FACTS_CHANGED_SINCE_APPROVAL"
+    assert (await _approve(api, amz, same))["http_status"] == 409
+
+    text = amz.pub.scalar(
+        "SELECT content_json->'content'->>'title' FROM listing_versions WHERE id = %s",
+        [same.version_id],
+    )
+    await _send(api, amz, await _write(api, amz, same, title=f"{text} New"))
     assert _outcomes(amz, made)[-1] == (1, "update", "accepted", None)
     assert _amounts(amz, sku) == then
 

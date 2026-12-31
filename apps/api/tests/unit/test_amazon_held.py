@@ -351,17 +351,19 @@ def test_the_half_that_did_not_change_keeps_its_old_value_in_the_file() -> None:
             {"mrp": "440"},
             ErrorCode.PRICE_ABOVE_MRP,
             "facts.selling_price",
-            "The new price is above the MRP on Amazon (440). Change the MRP in Seller Central or "
-            "lower the price, then publish again. Nothing was sent, and your listing on Amazon did "
-            "not change.",
+            "The new price is above the MRP on Amazon (440). Change the MRP in Seller Central, then "
+            "publish again. Or lower the price in Kuinn, change at least one word of the text, save "
+            "it, get it approved and publish. Nothing was sent, and your listing on Amazon did not "
+            "change.",
         ),
         (
             _kuinn(mrp="499"),
             {"price": "500.50"},
             ErrorCode.PRICE_ABOVE_MRP,
             "facts.mrp",
-            "The new MRP is below the price on Amazon (500.50). Lower the price in Seller Central or "
-            "raise the MRP, then publish again. Nothing was sent, and your listing on Amazon did "
+            "The new MRP is below the price on Amazon (500.50). Lower the price in Seller Central, "
+            "then publish again. Or raise the MRP in Kuinn, change at least one word of the text, "
+            "save it, get it approved and publish. Nothing was sent, and your listing on Amazon did "
             "not change.",
         ),
     ],
