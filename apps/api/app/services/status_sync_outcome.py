@@ -282,6 +282,18 @@ async def _never_made(
     return frozenset(rows) - await uow.submissions.accepted_skus(listing.id)
 
 
+def _sold_since(open_row: Any, rows: Mapping[str, Any]) -> frozenset[str]:
+    """The items a read confirmed live after the open send. An item that was live before an update
+    keeps its older proof while the update waits, so it is not named here."""
+    if open_row is None:
+        return frozenset()
+    return frozenset(
+        sku
+        for sku, row in rows.items()
+        if row.live_confirmed_at is not None and row.live_confirmed_at > open_row.created_at
+    )
+
+
 async def _waits_for_answer(uow: TenantUnitOfWork, listing: Any) -> bool:
     if (listing.status, listing.status_reason) != ("failed", "publish_failed"):
         return False
@@ -339,6 +351,7 @@ async def apply_sync(
         missing_for=await _missing_for(uow, reads, rows),
         never_made=await _never_made(uow, listing, rows),
         sold_before=listing.marketplace == "amazon" and listing.live_confirmed_at is not None,
+        sold_since=_sold_since(open_row, rows),
         update_waits=held,
     )
     if decision.marketplace_state is None:

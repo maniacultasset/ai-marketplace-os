@@ -53,12 +53,15 @@ invariant 9). No I/O.
   that shows it settles as above. Without that word (no stored values, another marketplace) a live
   read settles at once.
 - **A stop after the sale.** A listing that was on sale since its last send (`_was_on_sale`) and is
-  refused as a whole, also for want of a permission, was stopped: that is no answer to the send. It
-  stays `published/inactive` like one that is not buyable, its items `rejected`, and the read that
-  finds it on sale again brings it back. The version it has is never sent again as it is, so nothing
-  is lost by it: a corrected detail, an edit and an answer all make or free the next version there
-  too. A send refused before it was on sale (the first look at it, or after a wait) keeps the rule
-  above.
+  refused as a whole, also for want of a permission, was stopped: that is no answer to the send. A
+  family is on sale while one of its sizes is, whatever stock the others have. The listing stays
+  `published/inactive` like one that is not buyable, its items `rejected`, and the read that finds
+  it on sale again brings it back. An item of it that is not found meanwhile stays as it was: the
+  marketplace had its last word on it, so it is not `processing`. The version it has is never sent
+  again as it is, so nothing is lost by it: a corrected detail, an edit and an answer all make or
+  free the next version there too. A send refused before it was on sale (the first look at it, or
+  after a wait) keeps the rule above, and so does a family with a size that this send was refused
+  for or that still waits for its first answer.
 - `watched(listing)` (V2 week 2, T40): the listings that were live once and are read once a day
   only to look (`status_sync_outcome.apply_watch`).
 """
@@ -261,12 +264,14 @@ def sync_decision(
     missing_for: Mapping[str, timedelta] | None = None,
     never_made: Collection[str] = frozenset(),
     sold_before: bool = False,
+    sold_since: Collection[str] = frozenset(),
     update_waits: bool = False,
 ) -> SyncDecision:
     """What one sync writes (module docstring). `missing_for`: how long ago each item that is
     `removed` now became so. `never_made`: the sizes of a family the marketplace never took.
-    `sold_before`: the listing was live once. `update_waits`: the marketplace does not show yet what
-    the open update carried (`update_shown.waits`)."""
+    `sold_before`: the listing was live once. `sold_since`: the items a read confirmed live after
+    the open send. `update_waits`: the marketplace does not show yet what the open update carried
+    (`update_shown.waits`)."""
     sold = [r for r in reads if not r.parent] or list(reads)
     all_missing = bool(sold) and all(r.state is None for r in sold)
     before = [previous.get(r.seller_sku, "") for r in sold]
@@ -285,6 +290,7 @@ def sync_decision(
         submission_open=submission_open,
         never_made=never_made,
         sold_before=sold_before,
+        sold_since=sold_since,
         update_waits=update_waits,
     )
     if decision.listing_to is None or not (all_missing or current_state in ON_SALE):
@@ -316,6 +322,7 @@ def _decide(
     submission_open: bool,
     never_made: Collection[str] = frozenset(),
     sold_before: bool = False,
+    sold_since: Collection[str] = frozenset(),
     update_waits: bool = False,
 ) -> SyncDecision:
     partial = status == "failed" and reason == "publish_partial"
@@ -325,6 +332,14 @@ def _decide(
         r.seller_sku: _item_state(r, previous.get(r.seller_sku), published=not partial)
         for r in reads
     }
+    considered = [r for r in reads if not r.parent] or list(reads)
+    known = {r.seller_sku: previous.get(r.seller_sku) for r in considered}
+    halted = sold_before and not partial and _halted(current_state, known.values())
+    if halted:
+        for r in considered:
+            before = known[r.seller_sku]
+            if r.state is None and before in ("rejected", "inactive"):
+                items[r.seller_sku] = before
     states = [items[r.seller_sku] for r in reads if not r.parent] or list(items.values())
     for r in reads:
         before = previous.get(r.seller_sku)
@@ -358,15 +373,12 @@ def _decide(
             stamp_live=True,
             submission_to="live" if submission_open and agg == "live" else None,
         )
-    considered = [r for r in reads if not r.parent] or list(reads)
     if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
         return _not_buyable(items, current_state, poll_count)
     if (
         agg == "rejected"
         and sold_before
-        and _was_on_sale(
-            current_state, [previous.get(r.seller_sku) for r in considered], submission_open
-        )
+        and (halted or not submission_open or _was_on_sale(current_state, known, sold_since))
     ):
         return _not_buyable(items, current_state, poll_count)
     told = poll_count >= PARENT_POLLS or current_state == "inactive"
@@ -418,15 +430,23 @@ def _decide(
     )
 
 
-def _was_on_sale(current_state: str, before: Sequence[str | None], submission_open: bool) -> bool:
-    """Was a listing that was live once on sale since its last send, so that a refusal now is a stop
-    and no answer to that send? With no open send its answer was `live`. An open one is an update
-    that waits (`update_waits`): the listing is `live` beside it, and after the first stopped read
-    `inactive` with an item `rejected` and none that waits, which nothing else writes on a published
-    listing."""
-    if not submission_open or current_state == "live":
-        return True
+def _halted(current_state: str, before: Collection[str | None]) -> bool:
+    """Was a listing that was live once stopped before this read (module docstring)? It is
+    `inactive` with an item `rejected` and none that waits."""
     return current_state == "inactive" and "rejected" in before and WAITING.isdisjoint(before)
+
+
+def _was_on_sale(
+    current_state: str, before: Mapping[str, str | None], sold_since: Collection[str]
+) -> bool:
+    """Was a listing with an open send on sale since that send, so that a refusal now is a stop and
+    no answer to it? A send makes the listing `processing`, so a read after it found what is on sale
+    now. But a size that still waits, or that was refused with no proof of a sale since the send
+    (`sold_since`), has its own answer to this send: then the refusal is one too."""
+    answers = {state for sku, state in before.items() if sku not in sold_since}
+    return (current_state in ON_SALE or bool(sold_since)) and answers.isdisjoint(
+        {"rejected", *WAITING}
+    )
 
 
 def _needs_permission(reads: Sequence[ItemRead]) -> bool:
