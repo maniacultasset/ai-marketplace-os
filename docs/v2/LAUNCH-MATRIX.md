@@ -2,7 +2,7 @@
 
 Task M1-05 (launch-matrix half) of the V2 Week 1 plan, tech-lead doc section 2.12. The data is
 `docs/v2/launch-matrix.json`; this table is the same data (a meta test keeps them equal:
-`apps/api/tests/meta/test_launch_matrix.py`). As of 9 Dec 2026. **Every level here is provisional
+`apps/api/tests/meta/test_launch_matrix.py`). As of 31 Dec 2026. **Every level here is provisional
 until the founder approves the support levels (DOC 10.3, A3).**
 
 ## Two things, kept apart
@@ -35,11 +35,11 @@ listing support needs the marketplace's `write` capability in the capability see
 |---|---|---|---|---|---|---|---|---|
 | T-shirts | `tshirts` | current | draft | api_validated | unsupported | unsupported | unsupported | unsupported |
 | Kurta sets | `ethnic_wear_kurta_sets` | current | draft | api_validated | unsupported | unsupported | unsupported | unsupported |
-| Jeans | `jeans` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
-| Trousers | `trousers` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
-| Track pants | `track_pants` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
-| Shorts | `shorts` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
-| Skirts | `skirts` | current | draft | unknown | unsupported | unsupported | unsupported | unsupported |
+| Jeans | `jeans` | current | draft | unsupported | unsupported | unsupported | unsupported | unsupported |
+| Trousers | `trousers` | current | draft | unsupported | unsupported | unsupported | unsupported | unsupported |
+| Track pants | `track_pants` | current | draft | unsupported | unsupported | unsupported | unsupported | unsupported |
+| Shorts | `shorts` | current | draft | unsupported | unsupported | unsupported | unsupported | unsupported |
+| Skirts | `skirts` | current | draft | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Shirts | `shirts` | agreed | not_available | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Tops | `tops` | agreed | not_available | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Kurtis | `kurtis` | agreed | not_available | unsupported | unsupported | unsupported | unsupported | unsupported |
@@ -63,10 +63,12 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
   row: the first section says what a row still waits for.
 - **Amazon T-shirts and kurta sets are `api_validated`**: V1 publishes them through the Listings
   Items API; no live-test record is cited yet, so not `live_tested`.
-- **Amazon bottomwear (jeans, trousers, track pants, shorts, skirts) is `unknown`**: the V2 plan
-  said the Amazon PTDs were not stored in prod, so validation preview could not pass (BE-11);
-  nothing in this repo confirms whether that has changed since. The code caps these cells at
-  draft only until it does: `PTD_REQUIRED_PRODUCT_TYPES` (PANTS, SHORTS, SKIRT, in
+- **Amazon bottomwear (jeans, trousers, track pants, shorts, skirts) is `unsupported` for now**:
+  draft and score only (BE-11). On 31 Dec 2026 the product list of a prod brand said of its jeans
+  that sending to Amazon is not open for the type yet; jeans, trousers and track pants are one
+  Amazon type. Shorts and skirts follow the same rule, but no product of theirs was there to look
+  at. Until 31 Dec the five cells were `unknown`, which the app reads as `unsupported`, so no
+  screen changed. The code holds them at draft only: `PTD_REQUIRED_PRODUCT_TYPES` (PANTS, SHORTS, SKIRT, in
   `apps/api/app/adapters/amazon/constants.py`, applied in `mapping.py`) makes check and publish
   refuse those product types (`CATEGORY_NOT_MAPPED`) until a stored LISTING definition exists,
   while draft, generate and edit stay open.
@@ -89,8 +91,8 @@ categories and only 3 are agreed, so with the 4 candidates 2 slots are still unn
 
 ## Evidence check (W4-D04, 19 Dec 2026)
 
-A cell moves only with a record. This check found no new record, so no cell moved and `as_of`
-stays 2026-12-09. The app reads the same data from `apps/api/app/core/data/support_levels.json`
+A cell moves only with a record. This check found no new record, so no cell moved. On
+31 Dec 2026 the five Amazon bottomwear cells went from `unknown` to `unsupported` (above). The app reads the same data from `apps/api/app/core/data/support_levels.json`
 (W3C-17). Prod (backend a2fe6a60) carries the same file, and the publish guard that would read it
 is pinned off (`ENFORCE_SUPPORT_LEVEL` is `False` in
 `apps/api/app/services/category_availability.py`). A meta test keeps this table equal to the JSON.
@@ -99,11 +101,11 @@ is pinned off (`ENFORCE_SUPPORT_LEVEL` is `False` in
 |---|---|---|
 | Amazon `tshirts` | api_validated | A live-test record: a published listing read back live, cited in the note |
 | Amazon `ethnic_wear_kurta_sets` | api_validated | The same, for a kurta set |
-| Amazon `jeans` | unknown | The stored product type definition in prod and a passing Amazon validation preview (BE-11). The prod product-type query has no recorded result |
-| Amazon `trousers` | unknown | As jeans |
-| Amazon `track_pants` | unknown | As jeans |
-| Amazon `shorts` | unknown | As jeans |
-| Amazon `skirts` | unknown | As jeans |
+| Amazon `jeans` | unsupported | The stored product type definition in prod and a passing Amazon validation preview (BE-11) |
+| Amazon `trousers` | unsupported | As jeans |
+| Amazon `track_pants` | unsupported | As jeans |
+| Amazon `shorts` | unsupported | As jeans |
+| Amazon `skirts` | unsupported | As jeans |
 | `shirts` availability | not_available | A registry row behind `NEW_CATEGORIES_ENABLED` (W3C-26), the category data (Q8) and a released category pack |
 | `tops` availability | not_available | As shirts |
 | `kurtis` availability | not_available | As shirts |
@@ -118,7 +120,7 @@ is pinned off (`ENFORCE_SUPPORT_LEVEL` is `False` in
   to move them to `live_tested`; until then they stay `api_validated`. Say whether a prod publish
   since publishing went on, read back from Amazon, counts as that record, and cite it. Until these cells are
   `live_tested`, the matrix must not be wired in as a publish gate (see the scale above).
-- Amazon bottomwear (jeans, trousers, track pants, shorts, skirts): confirm whether the PTDs are
-  stored in prod and Amazon validation preview passes (BE-11); then set `limited` or
+- Amazon bottomwear (jeans, trousers, track pants, shorts, skirts): once an
+  account is connected and Amazon's format of the type is stored, run Amazon's validation preview (BE-11); then set `limited` or
   `schema_validated` with that evidence.
 - Flipkart: credentials first; the cells move with the Flipkart capability rows.

@@ -1,5 +1,5 @@
 {
-  "as_of": "2026-12-09",
+  "as_of": "2026-12-31",
   "approval": "Support levels need founder approval (DOC 10.3, A3); every level here is provisional.",
   "marketplaces": [
     "amazon",
@@ -52,14 +52,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
-        "amazon": "unknown",
+        "amazon": "unsupported",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
+        "amazon": "Draft and score only today. Check and publish are refused until Amazon's own format of the type is stored (PTD_REQUIRED_PRODUCT_TYPES), which needs a connected account (BE-11). Seen on 31 Dec 2026: the product list of a prod brand says of its jeans \"Sending to Amazon is not open for this type yet\".",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -70,14 +70,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
-        "amazon": "unknown",
+        "amazon": "unsupported",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
+        "amazon": "Draft and score only today. Check and publish are refused until Amazon's own format of the type is stored (PTD_REQUIRED_PRODUCT_TYPES), which needs a connected account (BE-11). The same Amazon type as jeans (PANTS), where this was seen on 31 Dec 2026.",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -88,14 +88,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
-        "amazon": "unknown",
+        "amazon": "unsupported",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
+        "amazon": "Draft and score only today. Check and publish are refused until Amazon's own format of the type is stored (PTD_REQUIRED_PRODUCT_TYPES), which needs a connected account (BE-11). The same Amazon type as jeans (PANTS), where this was seen on 31 Dec 2026.",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -106,14 +106,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
-        "amazon": "unknown",
+        "amazon": "unsupported",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
+        "amazon": "Draft and score only today. Check and publish are refused until Amazon's own format of the type is stored (PTD_REQUIRED_PRODUCT_TYPES), which needs a connected account (BE-11). By the same rule in the code (SHORTS); no shorts product was there to look at on 31 Dec 2026.",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
@@ -124,14 +124,14 @@
       "availability": "draft",
       "availability_note": "V1 drafts it today from its V1 template; the V2 category pack is released since engine 0.13.0 (M3-03). Stays draft until a person has looked at its keywords and first scores.",
       "support": {
-        "amazon": "unknown",
+        "amazon": "unsupported",
         "flipkart": "unsupported",
         "myntra": "unsupported",
         "meesho": "unsupported",
         "nykaa": "unsupported"
       },
       "support_notes": {
-        "amazon": "Not confirmed in this repo whether the Amazon PTDs are stored in prod and validation preview passes (BE-11). Until then the PTD_REQUIRED_PRODUCT_TYPES guard refuses check and publish for PANTS, SHORTS and SKIRT (draft only).",
+        "amazon": "Draft and score only today. Check and publish are refused until Amazon's own format of the type is stored (PTD_REQUIRED_PRODUCT_TYPES), which needs a connected account (BE-11). By the same rule in the code (SKIRT); no skirt product was there to look at on 31 Dec 2026.",
         "flipkart": "Adapter exists in V1 behind a flag; no Flipkart seller API credentials yet."
       }
     },
