@@ -99,6 +99,7 @@ def test_a_step_at_the_marketplace_names_the_way_for_a_version_that_cannot_go_ag
     for code in ("99320", "8571", "18299", "4005007", "4005008"):
         question = marketplace_step(code, "ethnic_wear_kurta_sets")[1]
         assert question.endswith(AGAIN) and len(question) <= 500
+        assert "was on sale, send nothing until the stop is over." in question
 
 
 def test_the_link_of_a_step_is_never_the_part_left_out() -> None:

@@ -146,11 +146,25 @@ MAIN_REFUSED_TASK: Final = "First do what the open task says. Then"
 MAIN_REFUSED_QUESTION: Final = "First answer the open question. Then"
 MAIN_REFUSED_FIX: Final = "Kuinn has a fix ready. To send it,"
 STOPPED_TEXT: Final = (
-    "Amazon does not sell this listing now because of a problem. {first} edit the text and save it "
-    "as a new version, and approve and send it. Kuinn keeps looking, and the listing comes back by "
-    "itself when Amazon sells it again."
+    "Amazon does not sell this listing now because of a problem. {step} The listing then comes back "
+    "by itself when Amazon sells it again."
 )
-"""A listing that was on sale: the version Amazon has is never sent again as it is here either."""
+"""A listing that was on sale. A new version is read as every send is: while the stop stands, the
+stop is its answer. So the step says to send only what can end it. At most 300 characters in all
+(`NextStepOut.text`)."""
+STOPPED_OPEN: Final = (
+    "First open the problem. If the text is the cause, edit it and save it as a new version, then "
+    "approve and send it. If not, send nothing and solve it in Seller Central."
+)
+STOPPED_TASK: Final = "First do what the open task says. Send nothing until the stop is over."
+STOPPED_QUESTION: Final = (
+    "First answer the question. If that is the cause, edit the text and save it as a new "
+    "version, then approve and send it. If not, send nothing and solve it in Seller Central."
+)
+STOPPED_FIX: Final = (
+    "Kuinn has a fix ready. To send it, edit the text and save it as a new version, then approve "
+    "and send it."
+)
 
 
 # ---- labels ----
@@ -514,7 +528,7 @@ def _own_way(f: ReadFacts) -> bool:
     )
 
 
-def _refused_text(text: str, f: ReadFacts) -> str:
+def _main_refused_text(f: ReadFacts) -> str:
     first = MAIN_REFUSED_OPEN
     if f.seller_tasks:
         first = MAIN_REFUSED_QUESTION
@@ -522,15 +536,26 @@ def _refused_text(text: str, f: ReadFacts) -> str:
         first = MAIN_REFUSED_TASK
     elif f.waiting_repairs and not f.other_errors:
         first = MAIN_REFUSED_FIX
-    return text.format(first=first)
+    return MAIN_REFUSED_TEXT.format(first=first)
+
+
+def _stopped_text(f: ReadFacts) -> str:
+    step = STOPPED_OPEN
+    if f.marketplace_tasks:  # before a question: no answer ends what only the marketplace can lift
+        step = STOPPED_TASK
+    elif f.seller_tasks:
+        step = STOPPED_QUESTION
+    elif f.waiting_repairs and not f.other_errors:
+        step = STOPPED_FIX
+    return STOPPED_TEXT.format(step=step)
 
 
 def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
     if state == "live":
         if f.main_refused:
-            return {"kind": "none", "text": _refused_text(MAIN_REFUSED_TEXT, f)}
+            return {"kind": "none", "text": _main_refused_text(f)}
         if f.stopped and not f.barcode_kept:
-            return {"kind": "none", "text": _refused_text(STOPPED_TEXT, f)}
+            return {"kind": "none", "text": _stopped_text(f)}
         if f.waiting_repairs:
             fields = ", ".join(sorted(set(f.waiting_repairs)))[:200]
             return {
