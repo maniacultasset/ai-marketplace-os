@@ -171,6 +171,28 @@ async def test_flipkart_an_item_refused_on_a_read_belongs_to_the_read(
     assert rows == [(read_job,)] and str(read_job) != str(sent["job_id"])
 
 
+async def test_flipkart_a_listing_refused_after_the_sale_ends_as_refused(
+    api: httpx.AsyncClient, fkp: FkWorld
+) -> None:
+    """The reads that wait for a stopped listing to come back are Amazon's alone."""
+    from app.repositories.uow import tenant_uow
+    from app.services.status_sync import ItemRead
+    from app.services.status_sync_outcome import apply_sync
+
+    made = await _family(fkp)
+    await _publish_run(api, fkp, made)
+    skus = [sku for sku, *_ in _items(fkp, made.listing_id)]
+    read_job = await _read_job(fkp, made)
+    for state in ("live", "rejected"):
+        assert fkp.pub.listing(made.listing_id)["status"] == "published"
+        async with tenant_uow(fkp.pub.world.tenant("acme")) as uow:
+            reads = [ItemRead(seller_sku=sku, state=state) for sku in skus]
+            await apply_sync(uow, read_job, made.listing_id, reads)
+        assert fkp.pub.listing(made.listing_id)["live_confirmed_at"] is not None
+    row = fkp.pub.listing(made.listing_id)
+    assert (row["status"], row["status_reason"]) == ("failed", "marketplace_rejected")
+
+
 async def _read_job(fk: FkWorld, made: Made) -> uuid.UUID:
     """The queued status read of the listing."""
     from app.workers.periodic import schedule_status_sync

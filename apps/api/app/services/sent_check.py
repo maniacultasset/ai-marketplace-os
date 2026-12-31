@@ -54,6 +54,7 @@ from app.services.sent_kept import Kept, can_keep, kept_at, kept_of
 from app.services.submission_store import read_sent
 
 if TYPE_CHECKING:
+    from app.adapters.snapshots import SnapshotRead
     from app.core.rbac import Principal
     from app.db.models.issues import ListingIssue
     from app.db.models.listing_health import ListingSnapshot
@@ -274,9 +275,9 @@ def added_up(
 
 
 def judge(
-    marketplace: str, sent: Mapping[str, Any], read: ListingSnapshot, *, full: bool
+    marketplace: str, sent: Mapping[str, Any], read: ListingSnapshot | SnapshotRead, *, full: bool
 ) -> list[SentField]:
-    """One SKU of what was sent beside one stored read."""
+    """One SKU of what was sent beside one read, stored or just made."""
     content = {**(read.content or {}), "product_type": read.product_type}
     return sent_compare(
         marketplace,

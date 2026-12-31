@@ -339,16 +339,7 @@ def _amazon_reads(pub: PubWorld, monkeypatch: pytest.MonkeyPatch, sku: str, cate
 @pytest.mark.parametrize(
     ("action", "mode"),
     [
-        pytest.param(
-            "LISTING_SUPPRESSED",
-            "discoverable",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="an error on the whole listing is a refusal, and a look at a refused "
-                "listing never moves its status",
-            ),
-        ),
+        ("LISTING_SUPPRESSED", "discoverable"),
         ("SEARCH_SUPPRESSED", "buyable_only"),
         (None, "inactive"),
     ],
@@ -374,11 +365,13 @@ async def test_live_then_suppressed_then_restored_is_live_again(
     amazon.spapi_get[sku] = mode
     if action is not None:
         amazon.spapi_enforcement[sku] = {"action": action}
-    await _sync(pub, made.listing_id)
-    if mode != "discoverable":
-        assert (
-            timedelta(0) < _gap(pub, made.listing_id) < timedelta(hours=26)
-        )  # read again by itself
+    for _ in range(3):  # however long it takes
+        await _sync(pub, made.listing_id)
+        row = pub.listing(made.listing_id)
+        state = "live" if mode == "buyable_only" else "inactive"  # hidden: it can still be bought
+        assert (row["status"], row["marketplace_state"]) == ("published", state)
+        # read again by itself
+        assert timedelta(0) < _gap(pub, made.listing_id) < timedelta(hours=26)
 
     amazon.spapi_get[sku] = "buyable"
     amazon.spapi_enforcement.clear()

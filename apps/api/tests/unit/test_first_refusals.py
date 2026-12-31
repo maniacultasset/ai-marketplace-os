@@ -89,6 +89,24 @@ def test_a_category_or_brand_refusal_keeps_its_step() -> None:
     target, question, _reason = marketplace_step("99320", "ethnic_wear_kurta_sets")
     assert target == "account.category_approvals.ethnic_wear_kurta_sets"
     assert question.startswith("Request approval in Seller Central")
+    assert question.endswith(AGAIN)
+
+
+AGAIN = "edit the text and save it as a new version, then approve and send it."
+
+
+def test_a_step_at_the_marketplace_names_the_way_for_a_version_that_cannot_go_again() -> None:
+    for code in ("99320", "8571", "18299", "4005007", "4005008"):
+        question = marketplace_step(code, "ethnic_wear_kurta_sets")[1]
+        assert question.endswith(AGAIN) and len(question) <= 500
+        assert "was on sale, send nothing until the stop is over." in question
+
+
+def test_the_link_of_a_step_is_never_the_part_left_out() -> None:
+    for length in (40, 200, 330):
+        link = "https://sellercentral.amazon.in/".ljust(length, "x")
+        question = marketplace_step("99320", "ethnic_wear_kurta_sets", link)[1]
+        assert question.endswith(f" See {link}") and len(question) <= 500
 
 
 @pytest.mark.parametrize("code", ["8571", "18299", "4005007", "4005008"])

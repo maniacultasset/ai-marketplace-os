@@ -21,6 +21,7 @@ from app.services.status_sync import (
     next_slot,
     only_parent_refused,
     spread,
+    stopped,
     sync_decision,
     waits_for_second_look,
     watched,
@@ -1166,7 +1167,10 @@ def test_a_family_not_for_sale_for_its_main_item_alone(
     listing = SimpleNamespace(status=status, marketplace_state=state)
     items = [
         SimpleNamespace(item_role="parent", marketplace_state="rejected"),
-        *(SimpleNamespace(item_role="child", marketplace_state=one) for one in sizes),
+        *(
+            SimpleNamespace(item_role="child", marketplace_state=one, live_confirmed_at=None)
+            for one in sizes
+        ),
     ]
     assert only_parent_refused(listing, items) is alone
     single = SimpleNamespace(item_role="standalone", marketplace_state="processing")
@@ -1179,3 +1183,192 @@ def test_a_read_comes_a_day_after_the_send_never_just_before_it() -> None:
         slots = [spread(next_slot(n) or DAILY, rand) for n in range(8)]
         assert sum(slots, timedelta()) >= NOT_SHOWN_AFTER
         assert sum(slots, timedelta()) < NOT_SHOWN_AFTER + timedelta(hours=2)
+
+
+# ---- an update of a listing on sale is confirmed when the marketplace shows it ----
+
+
+def test_an_update_is_not_confirmed_while_the_old_text_is_shown() -> None:
+    """Live and buyable, as it was before the update: read again soon, then once a day."""
+    waits = _decide([ItemRead("A", "live")], update_waits=True)
+    assert (waits.marketplace_state, waits.submission_to, waits.stamp_live) == ("live", None, False)
+    assert waits.listing_to is None and waits.event == "sync"
+    assert (waits.counted, waits.poll_count, waits.next_in) == (True, 1, timedelta(minutes=8))
+    shown = _decide([ItemRead("A", "live")], current="live", polls=3)
+    assert (shown.submission_to, shown.stamp_live, shown.next_in) == ("live", True, DAILY)
+
+
+@pytest.mark.parametrize("polls", range(MAX_POLLS + 1))
+def test_an_update_that_waits_is_read_at_least_once_a_day(polls: int) -> None:
+    d = _decide([ItemRead("A", "live")], current="live", polls=polls, update_waits=True)
+    assert d.poll_count == min(polls + 1, MAX_POLLS)
+    assert d.next_in is not None and timedelta(0) < d.next_in <= DAILY
+
+
+def test_an_update_that_waits_holds_only_a_listing_on_sale() -> None:
+    for state in ("rejected", "processing", "inactive"):
+        read = [ItemRead("A", state)]
+        assert _decide(read, update_waits=True) == _decide(read)
+
+
+# ---- a listing that was on sale and is stopped with an error on the whole of it ----
+
+
+def _permission() -> tuple[ErrorItem, ...]:
+    return (_read_error(ErrorCode.ACCOUNT_PERMISSION_DENIED),)
+
+
+@pytest.mark.parametrize("current", ["live", "partially_live", "inactive"])
+@pytest.mark.parametrize("errors", [(), _permission()], ids=["an error", "an approval"])
+def test_a_stopped_listing_stays_published_and_is_read_on(current: str, errors: Any) -> None:
+    d = _decide(
+        [ItemRead("A", "rejected", errors=errors)],
+        current=current,
+        open_=False,
+        previous={"A": "live"},
+        sold_before=True,
+    )
+    assert (d.listing_to, d.submission_to, d.stamp_live) == (None, None, False)
+    assert (d.marketplace_state, d.items, d.not_buyable) == ("inactive", {"A": "rejected"}, True)
+    assert d.next_in is not None and d.next_in <= DAILY
+
+
+def test_a_stop_while_an_update_waits_is_no_answer_to_it() -> None:
+    """The listing was on sale after the update went; the next reads know it by the item."""
+    first = _decide(
+        [ItemRead("A", "rejected")], current="live", previous={"A": "live"}, sold_before=True
+    )
+    again = _decide(
+        [ItemRead("A", "rejected")],
+        current="inactive",
+        previous={"A": "rejected"},
+        sold_before=True,
+    )
+    for d in (first, again):
+        assert (d.listing_to, d.submission_to, d.marketplace_state) == (None, None, "inactive")
+
+
+@pytest.mark.parametrize(
+    ("current", "before", "sold"),
+    [
+        ("processing", "processing", True),  # an update refused at its first look
+        ("inactive", "inactive", True),  # an update that was not for sale at its first look
+        ("processing", "processing", False),
+        ("inactive", "inactive", False),
+        ("live", "live", False),
+    ],
+)
+def test_a_send_that_is_refused_ends_as_it_always_did(
+    current: str, before: str, sold: bool
+) -> None:
+    given: dict[str, Any] = {"current": current, "previous": {"A": before}}
+    d = _decide([ItemRead("A", "rejected")], **given, sold_before=sold)
+    assert (d.listing_to, d.reason, d.submission_to) == (
+        "failed",
+        "marketplace_rejected",
+        "rejected",
+    )
+    d = _decide([ItemRead("A", "rejected", errors=_permission())], **given, sold_before=sold)
+    assert (d.listing_to, d.submission_to) == ("blocked", "rejected")
+
+
+def _both(state: str | None, **given: Any) -> Any:
+    return _decide([ItemRead("A", state), ItemRead("B", state)], sold_before=True, **given)
+
+
+@pytest.mark.parametrize(
+    ("before", "since", "is_stop"),
+    [
+        (("live", "inactive"), "", True),  # one size had no stock
+        (("live", "removed"), "", True),
+        (("live", "rejected"), "AB", True),  # stopped one after the other
+        (("live", "rejected"), "A", False),  # the send was refused for this size
+        (("live", "processing"), "A", False),  # the first answer for this size
+        (("live", "processing"), "", False),
+    ],
+)
+@pytest.mark.parametrize("errors", [(), _permission()], ids=["an error", "an approval"])
+def test_a_family_partly_on_sale_is_stopped_beside_its_open_send(
+    before: tuple[str, str], since: str, is_stop: bool, errors: Any
+) -> None:
+    d = _decide(
+        [ItemRead("A", "rejected", errors=errors), ItemRead("B", "rejected", errors=errors)],
+        current="partially_live",
+        previous=dict(zip("AB", before, strict=True)),
+        sold_before=True,
+        sold_since=frozenset(since),
+    )
+    if is_stop:
+        assert (d.listing_to, d.submission_to, d.marketplace_state) == (None, None, "inactive")
+    else:
+        assert d.listing_to in ("failed", "blocked") and d.submission_to == "rejected"
+
+
+def test_a_sale_after_the_send_is_known_when_the_stock_ended_between_two_stops() -> None:
+    given: dict[str, Any] = {"current": "inactive", "previous": {"A": "inactive", "B": "inactive"}}
+    assert _both("rejected", **given, sold_since=frozenset("A")).listing_to is None
+    assert _both("rejected", **given).listing_to == "failed"
+
+
+@pytest.mark.parametrize("open_", [True, False])
+def test_a_stopped_listing_that_is_not_found_stays_stopped(open_: bool) -> None:
+    for polls in range(MAX_POLLS + 1):
+        d = _both(
+            None,
+            current="inactive",
+            polls=polls,
+            previous={"A": "rejected", "B": "inactive"},
+            open_=open_,
+        )
+        assert (d.listing_to, d.submission_to, d.event) == (None, None, None)
+        assert (d.marketplace_state, d.items) == ("inactive", {"A": "rejected", "B": "inactive"})
+        assert d.next_in is not None and d.held is False
+
+
+def test_a_refused_item_that_was_never_on_sale_waits_when_it_is_not_found() -> None:
+    d = _decide([ItemRead("A", None)], current="inactive", previous={"A": "rejected"})
+    assert (d.marketplace_state, d.items) == ("processing", {"A": "processing"})
+
+
+def test_a_stopped_family_is_not_a_refused_main_item() -> None:
+    listing = SimpleNamespace(status="published", marketplace_state="inactive")
+
+    def item(role: str, state: str, sold: bool) -> Any:
+        at = datetime.now(UTC) if sold else None
+        return SimpleNamespace(item_role=role, marketplace_state=state, live_confirmed_at=at)
+
+    main = item("parent", "rejected", False)
+    assert only_parent_refused(listing, [main, item("child", "processing", False)])
+    assert only_parent_refused(listing, [main, item("child", "rejected", False)])  # never made
+    assert not only_parent_refused(listing, [main, item("child", "rejected", True)])
+
+    assert stopped(listing, [main, item("child", "rejected", True)])
+    assert stopped(listing, [item("standalone", "rejected", True)])
+    assert stopped(listing, [item("child", "rejected", True), item("child", "inactive", True)])
+    for others in (("processing", True), ("rejected", False), ("inactive", True)):
+        assert not stopped(listing, [main, item("child", *others)])
+    waits = [item("child", "rejected", True), item("child", "processing", True)]
+    assert not stopped(listing, waits)
+    edited = SimpleNamespace(status="needs_review", marketplace_state="inactive")
+    assert not stopped(edited, [item("standalone", "rejected", True)])
+
+
+@pytest.mark.parametrize(
+    ("before", "is_stop"),
+    [
+        (("rejected", "inactive"), True),
+        (("rejected", "removed"), True),
+        (("rejected", "processing"), False),  # the main item alone was refused until now
+        (("inactive", "inactive"), False),
+    ],
+)
+def test_the_items_say_that_a_family_was_stopped_while_an_update_waits(
+    before: tuple[str, str], is_stop: bool
+) -> None:
+    d = _decide(
+        [ItemRead("A", "rejected"), ItemRead("B", "rejected")],
+        current="inactive",
+        previous=dict(zip("AB", before, strict=True)),
+        sold_before=True,
+    )
+    assert (d.listing_to is None) is is_stop
