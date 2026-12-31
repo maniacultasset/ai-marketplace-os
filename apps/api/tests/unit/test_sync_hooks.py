@@ -99,6 +99,8 @@ class _Slots:
             "paused_at": None,
             "archived_at": None,
             "next_sync_at": None,
+            "live_version_id": None,
+            "published_version_id": None,
         }
         self.listing = SimpleNamespace(**{**base, **listing})
         self.writes: list[dict[str, Any]] = []

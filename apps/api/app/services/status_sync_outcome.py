@@ -9,9 +9,11 @@ say it, or the error is gone: `mirror.close_marketplace_row`), and either an eve
 when a state changed, so the daily reconciliation stays off the last-activity index) or a status
 move, and the open submission's settlement, all in one transaction. A held decision (the first
 "not found" of a live listing, `status_sync`) writes the items and the next look, no state, event or
-settlement of the listing. `count_failed_poll` is the
-terminal hook's part: a dead-lettered sync job still counts its poll and reschedules (daily after
-the 9th).
+settlement of the listing. While the marketplace does not show what an update of a listing on sale
+carried (`look`, `update_shown`), the listing, its items and the send keep the proof they have; the
+read that shows it stamps them all with the new version. `count_failed_poll` is the terminal hook's
+part: a dead-lettered sync job still counts its poll and reschedules (daily after the 9th; a listing
+on sale with such an update is read again on the same gaps, never more than a day apart).
 
 `apply_watch(uow, listing_id, seen)` is the one write of a watched read (V2 week 2, T40;
 `status_sync.watched`): the next daily slot and the time of the read. It never moves a status and
@@ -52,15 +54,18 @@ from app.services.status_sync import (
     GONE_RECHECK,
     MAX_POLLS,
     NEVER_MADE,
+    ON_SALE,
     ItemRead,
     SyncDecision,
     next_slot,
     refused_parent,
+    soon,
     spread,
     sync_decision,
     waits_for_second_look,
     watched,
 )
+from app.services.update_shown import UpdateLook, is_open_update, waits
 from app.workers.registry import Outcome
 
 log = get_logger(__name__)
@@ -299,8 +304,14 @@ async def _look(
 
 
 async def apply_sync(
-    uow: TenantUnitOfWork, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Sequence[ItemRead]
+    uow: TenantUnitOfWork,
+    job_id: uuid.UUID,
+    listing_id: uuid.UUID,
+    reads: Sequence[ItemRead],
+    *,
+    look: UpdateLook | None = None,
 ) -> SyncDecision | None:
+    """`look`: what the read says of the open update (`update_shown`); None: it compares nothing."""
     listing = await uow.listings.get_for_update(listing_id)
     if (
         listing is None
@@ -316,6 +327,7 @@ async def apply_sync(
     published = listing.status == "published"  # read before any move (CP-D16)
     rows = {r.seller_sku: r for r in await uow.listing_items.for_listing(listing.id)}
     open_row = await uow.submissions.open_for_listing(listing.id)
+    held = waits(listing, open_row, look)
     decision = sync_decision(
         status=listing.status,
         reason=listing.status_reason,
@@ -326,10 +338,14 @@ async def apply_sync(
         submission_open=open_row is not None and open_row.outcome == "accepted",
         missing_for=await _missing_for(uow, reads, rows),
         never_made=await _never_made(uow, listing, rows),
+        sold_before=listing.marketplace == "amazon" and listing.live_confirmed_at is not None,
+        update_waits=held,
     )
     if decision.marketplace_state is None:
         return decision
     version = listing.published_version_id or listing.approved_version_id
+    # the read that shows the update confirms the items an earlier read found live before it
+    confirms = look is not None and decision.stamp_live and is_open_update(listing, open_row)
     root_url: str | None = None
     root_external: str | None = None
     for read in reads:
@@ -343,7 +359,9 @@ async def apply_sync(
         external = row.external_id or (read.external_id[:128] if read.external_id else None)
         if read.external_id and row.external_id is None:
             values["external_id"] = external
-        if state == "live" and row.marketplace_state != "live":
+        turned = row.marketplace_state != "live" or (confirms and row.live_version_id != version)
+        # an item that was live before keeps its proof while the update waits
+        if state == "live" and turned and not (held and row.live_version_id is not None):
             values["live_version_id"] = version
             values["live_confirmed_at"] = DbNow()
         url = row.live_url
@@ -515,6 +533,15 @@ async def apply_watch(
     return False
 
 
+def _update_open(listing: Any) -> bool:
+    """On sale, and the version sent last is not the one confirmed last: an update that waits."""
+    return (
+        listing.marketplace_state in ON_SALE
+        and listing.live_version_id is not None
+        and listing.live_version_id != listing.published_version_id
+    )
+
+
 async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) -> None:
     """The `listing_status_sync` terminal hook: a failed or dead-lettered sync counts its poll
     (DATABASE.md:770) and reschedules; `outcome` is never read."""
@@ -540,15 +567,14 @@ async def count_failed_poll(session: Any, job: JobRun, outcome: Outcome | None) 
         # no answer yet to "is it really gone?": the look is due again soon, and nothing is counted
         await uow.listings.set_columns(listing.id, next_sync_at=DbNow(GONE_RECHECK))
         return
-    if listing.marketplace_state in ("live", "partially_live"):
+    if listing.marketplace_state in ON_SALE and not _update_open(listing):
         await uow.listings.set_columns(listing.id, next_sync_at=DbNow(spread(DAILY)))
         return
     # not for sale (SI9 B3, CP-D9) or not confirmed yet: count up to the 9th poll, then daily
     count = min(listing.sync_poll_count + 1, MAX_POLLS)
+    gap = soon(count) if _update_open(listing) else next_slot(count) or DAILY
     await uow.listings.set_columns(
-        listing.id,
-        sync_poll_count=count,
-        next_sync_at=DbNow(spread(next_slot(count) or DAILY)),
+        listing.id, sync_poll_count=count, next_sync_at=DbNow(spread(gap))
     )
 
 

@@ -28,6 +28,12 @@ database or value error there is logged `snapshot.write_failed` (job id and coun
 swallowed, so a snapshot never fails or changes the sync; a broken tenant guard
 (`CrossTenantQueryError`) and any other error propagate.
 
+An update of a listing that was live before is not confirmed by a buyable item alone: with the
+snapshots on, the first transaction names the open accepted send, its record is read from the
+object store after the reads and outside any transaction, and `apply_sync` gets the answer
+(`services.update_shown`). No marketplace call is added. A first send, another marketplace and a
+tenant outside the pilot read no record and settle as they always did.
+
 A watched listing (V2 week 2, T40; `status_sync.watched`: live once, now edited, refused or
 blocked) is read the same way when snapshots are on, but only to look: `apply_watch` writes the
 next daily slot and the time of the read, and the snapshots are recorded with origin `monitor`.
@@ -74,6 +80,7 @@ from app.services.monitoring.gate import monitoring_on
 from app.services.monitoring.inbox import ListingRef, raise_gone, raise_not_shown
 from app.services.status_sync import ItemRead, watched
 from app.services.status_sync_outcome import WatchMark, apply_sync, apply_watch
+from app.services.update_shown import look, open_update
 from app.workers.account_refused import note_refused_account, token_in_doubt
 from app.workers.errors import JobFailed, RetryableJobError
 from app.workers.payloads import StatusSyncPayload
@@ -134,6 +141,8 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
             for row in rows
             if (at := _missed_at(row, listing.last_published_at)) is not None
         }
+        compares = with_snapshot and marketplace == "amazon" and not watch
+        update = await open_update(uow, listing) if compares else None
     if not items:
         return Outcome(
             "succeeded", result=skipped, persist=_next_look(payload.listing_id) if watch else None
@@ -179,12 +188,14 @@ async def run_listing_status_sync(ctx: JobContext) -> Outcome:
     finally:
         await reader.aclose()
     fetched_at = datetime.now(UTC)
+    seen = await look(marketplace, update, reads) if compares else None
 
     async def persist(uow: TenantUnitOfWork) -> None:
         if mark is not None:
             save = await apply_watch(uow, payload.listing_id, mark, reads, job_id=ctx.job_run_id)
         else:
-            save = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads) is not None
+            done = await apply_sync(uow, ctx.job_run_id, payload.listing_id, reads, look=seen)
+            save = done is not None
         if with_snapshot and save:
             await _record_snapshots(
                 uow,

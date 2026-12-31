@@ -177,6 +177,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 "listings": _Listings(w.listing),
                 "marketplace_accounts": _Accounts(w.account_status),
                 "listing_items": _Items(w.skus, w.items_live_at, w.items_state),
+                "submissions": _NoSend(),
             },
         )()
 
@@ -190,7 +191,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def open_reader(tenant_id: uuid.UUID, account_id: uuid.UUID) -> ReaderView:
         return _Spy(amazon_adapter(app))
 
-    async def apply_sync(uow: Any, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Any) -> Any:
+    async def apply_sync(
+        uow: Any, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Any, *, look: Any
+    ) -> Any:
         w.log.append("apply_sync")
         w.reads = list(reads)
         return w.decision

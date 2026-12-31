@@ -46,6 +46,19 @@ invariant 9). No I/O.
   missing at the second gets one more look of its own. In a family a size on sale means there is
   nothing to wait for; a size that went missing beside one waits (`processing`) from its second
   miss on, as it always did.
+- **An update of a listing on sale.** The item was buyable before the update, so a live read does
+  not confirm it. While the marketplace does not show what the update carried (`update_waits`, from
+  `services.update_shown`), a live or partially live listing keeps its `live_*` and its open
+  submission, and is read again on the counted gaps, never more than a day apart (`soon`). The read
+  that shows it settles as above. Without that word (no stored values, another marketplace) a live
+  read settles at once.
+- **A stop after the sale.** A listing that was on sale since its last send (`_was_on_sale`) and is
+  refused as a whole, also for want of a permission, was stopped: that is no answer to the send. It
+  stays `published/inactive` like one that is not buyable, its items `rejected`, and the read that
+  finds it on sale again brings it back. The version it has is never sent again as it is, so nothing
+  is lost by it: a corrected detail, an edit and an answer all make or free the next version there
+  too. A send refused before it was on sale (the first look at it, or after a wait) keeps the rule
+  above.
 - `watched(listing)` (V2 week 2, T40): the listings that were live once and are read once a day
   only to look (`status_sync_outcome.apply_watch`).
 """
@@ -110,6 +123,12 @@ def next_slot(count: int) -> timedelta | None:
     if count < 0:
         raise ValueError("count must be >= 0")
     return DELTAS[count] if count < MAX_POLLS else None
+
+
+def soon(count: int) -> timedelta:
+    """The gap after `count` polls of a listing on sale whose update is not shown yet: never more
+    than a day, as for every listing on sale."""
+    return min(next_slot(count) or DAILY, DAILY)
 
 
 def aggregate(states: Sequence[str]) -> str:
@@ -193,11 +212,27 @@ def refused_parent(reads: Sequence[ItemRead]) -> bool:
 
 def only_parent_refused(listing: Any, items: Sequence[Any]) -> bool:
     """A published family that is not for sale for its main item alone (`_decide`): the listing reads
-    `inactive` and no size does."""
+    `inactive` and no size does. A `rejected` size that was live once was stopped itself."""
     if (listing.status, listing.marketplace_state) != ("published", "inactive"):
         return False
-    sizes = [i.marketplace_state for i in items if i.item_role != "parent"]
-    return 0 < len(sizes) < len(items) and "inactive" not in sizes
+    sizes = [i for i in items if i.item_role != "parent"]
+    return 0 < len(sizes) < len(items) and not any(
+        i.marketplace_state == "inactive"
+        or (i.marketplace_state == "rejected" and i.live_confirmed_at is not None)
+        for i in sizes
+    )
+
+
+def stopped(listing: Any, items: Sequence[Any]) -> bool:
+    """A published listing that was on sale and that the marketplace stopped with an error on the
+    whole of it (`_decide`): it reads `inactive`, an item that was live is `rejected`, and no other
+    one to be sold still waits."""
+    if (listing.status, listing.marketplace_state) != ("published", "inactive"):
+        return False
+    sold = [i for i in items if i.item_role != "parent"] or list(items)
+    return WAITING.isdisjoint(i.marketplace_state for i in sold) and any(
+        i.marketplace_state == "rejected" and i.live_confirmed_at is not None for i in sold
+    )
 
 
 def _waits(current_state: str, states: Sequence[str]) -> bool:
@@ -225,9 +260,13 @@ def sync_decision(
     submission_open: bool,
     missing_for: Mapping[str, timedelta] | None = None,
     never_made: Collection[str] = frozenset(),
+    sold_before: bool = False,
+    update_waits: bool = False,
 ) -> SyncDecision:
     """What one sync writes (module docstring). `missing_for`: how long ago each item that is
-    `removed` now became so. `never_made`: the sizes of a family the marketplace never took."""
+    `removed` now became so. `never_made`: the sizes of a family the marketplace never took.
+    `sold_before`: the listing was live once. `update_waits`: the marketplace does not show yet what
+    the open update carried (`update_shown.waits`)."""
     sold = [r for r in reads if not r.parent] or list(reads)
     all_missing = bool(sold) and all(r.state is None for r in sold)
     before = [previous.get(r.seller_sku, "") for r in sold]
@@ -245,6 +284,8 @@ def sync_decision(
         previous=previous,
         submission_open=submission_open,
         never_made=never_made,
+        sold_before=sold_before,
+        update_waits=update_waits,
     )
     if decision.listing_to is None or not (all_missing or current_state in ON_SALE):
         return decision
@@ -274,6 +315,8 @@ def _decide(
     previous: Mapping[str, str],
     submission_open: bool,
     never_made: Collection[str] = frozenset(),
+    sold_before: bool = False,
+    update_waits: bool = False,
 ) -> SyncDecision:
     partial = status == "failed" and reason == "publish_partial"
     if status != "published" and not partial:
@@ -295,6 +338,16 @@ def _decide(
         count = min(poll_count + 1, MAX_POLLS)
         next_in = next_slot(count) or DAILY
         return SyncDecision(items, agg, counted=True, poll_count=count, next_in=next_in)
+    if agg in ("live", "partially_live") and update_waits:
+        count = min(poll_count + 1, MAX_POLLS)
+        return SyncDecision(
+            items,
+            agg,
+            event="sync" if agg != current_state else None,
+            counted=True,
+            poll_count=count,
+            next_in=soon(count),
+        )
     if agg in ("live", "partially_live"):
         return SyncDecision(
             items,
@@ -307,6 +360,14 @@ def _decide(
         )
     considered = [r for r in reads if not r.parent] or list(reads)
     if agg in ("rejected", "inactive") and any(field_error(r) for r in considered):
+        return _not_buyable(items, current_state, poll_count)
+    if (
+        agg == "rejected"
+        and sold_before
+        and _was_on_sale(
+            current_state, [previous.get(r.seller_sku) for r in considered], submission_open
+        )
+    ):
         return _not_buyable(items, current_state, poll_count)
     told = poll_count >= PARENT_POLLS or current_state == "inactive"
     if told and set(states) <= WAITING and refused_parent(reads):
@@ -355,6 +416,17 @@ def _decide(
         poll_count=count,
         next_in=next_slot(count) or DAILY,
     )
+
+
+def _was_on_sale(current_state: str, before: Sequence[str | None], submission_open: bool) -> bool:
+    """Was a listing that was live once on sale since its last send, so that a refusal now is a stop
+    and no answer to that send? With no open send its answer was `live`. An open one is an update
+    that waits (`update_waits`): the listing is `live` beside it, and after the first stopped read
+    `inactive` with an item `rejected` and none that waits, which nothing else writes on a published
+    listing."""
+    if not submission_open or current_state == "live":
+        return True
+    return current_state == "inactive" and "rejected" in before and WAITING.isdisjoint(before)
 
 
 def _needs_permission(reads: Sequence[ItemRead]) -> bool:

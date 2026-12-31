@@ -119,7 +119,9 @@ def _install(h: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     async def open_reader(tenant_id: uuid.UUID, account_id: uuid.UUID) -> ReaderView:
         return ReaderView(amazon_adapter(h.app))
 
-    async def apply_sync(uow: Any, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Any) -> Any:
+    async def apply_sync(
+        uow: Any, job_id: uuid.UUID, listing_id: uuid.UUID, reads: Any, *, look: Any
+    ) -> Any:
         h.log.append("apply_sync")
         h.reads = list(reads)
         return "decision"
