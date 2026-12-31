@@ -429,13 +429,25 @@ def staff_step(action: str) -> tuple[str, str]:
     return _fit(question), _fit(reason)
 
 
+_NEW_VERSION: Final = (
+    "If this version cannot be sent again, edit the text and save it as a new version, then approve "
+    "and send it."
+)
+"""A listing that stays published while Amazon refuses it never sends its version a second time. The
+task is shared by the listings of the account, so its text holds for both."""
+
+
 def seller_central_step(
     code: str | None, category: str | None, link: str | None = None
 ) -> tuple[str, str]:
     """T18 (T54: templated): the clear next step of a marketplace-only error, 5..500 characters.
     A link is added only when the issue carries one that is `https://` and at most 2048 long."""
     where = f" for the {category.replace('_', ' ')} category" if category else ""
-    question = f"Request approval in Seller Central{where}, then resume publishing."
+    question = (
+        f"Request approval in Seller Central{where}. When Amazon approves it, close this task and "
+        "publish the listing again."
+    )
+    step = ""
     shown = f" (code {code})" if code else ""
     reason = (
         f"Only the marketplace can approve this brand or category{shown}; Kuinn does not retry "
@@ -443,9 +455,11 @@ def seller_central_step(
     )
     if link and link.startswith("https://") and len(link) <= LINK_MAX:
         step = f" See {link}"
-        if len(question) + len(step) <= QUESTION_MAX:
-            question += step
-    return _fit(question), _fit(reason)
+        if len(question) + len(step) > QUESTION_MAX:
+            step = ""
+    if len(question) + 1 + len(_NEW_VERSION) + len(step) <= QUESTION_MAX:  # the link goes first
+        question = f"{question} {_NEW_VERSION}"
+    return _fit(question + step), _fit(reason)
 
 
 PERMISSION_TARGET: Final = "account.category_approvals"
@@ -462,27 +476,27 @@ _CODE_STEPS: Final[Mapping[str, tuple[str, str, str]]] = {
         "Check the product's barcode. If it is wrong, correct it on the product. If Amazon already "
         "has the listing, correct it in Seller Central instead. If it is right, send Amazon proof "
         "that the brand may use it, such as a GS1 certificate or a license agreement. Then close "
-        "this task and send the listing again.",
+        f"this task and send the listing again. {_NEW_VERSION}",
         _BARCODE_REASON.format(code="4005007"),
     ),
     "4005008": (
         "barcode_proof",
         "Check the product's barcode. If it is wrong, correct it on the product. If Amazon already "
         "has the listing, correct it in Seller Central instead. If it is right, send Amazon your "
-        "GS1 certificate. Then close this task and send the listing again.",
+        f"GS1 certificate. Then close this task and send the listing again. {_NEW_VERSION}",
         _BARCODE_REASON.format(code="4005008"),
     ),
     "8571": (
         "new_product_limit",
         "Wait until Sunday, 5:30 am India time, when Amazon starts a new week. Then close this "
-        "task and send the listing again.",
+        f"task and send the listing again. {_NEW_VERSION}",
         "This Amazon account reached its weekly limit for new products (code 8571); Kuinn does "
         "not send the listing again by itself.",
     ),
     "18299": (
         "item_approval",
         "Ask for approval to sell this item in Seller Central. When Amazon approves it, close "
-        "this task and send the listing again.",
+        f"this task and send the listing again. {_NEW_VERSION}",
         "Amazon must approve this item for your account first (code 18299); Kuinn does not send "
         "the listing again until a person closes this task.",
     ),

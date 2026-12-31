@@ -58,7 +58,7 @@ from app.services.resolution.plan import (
     cause_of,
     label,
 )
-from app.services.status_sync import MAX_POLLS, WAITING, only_parent_refused
+from app.services.status_sync import MAX_POLLS, WAITING, only_parent_refused, stopped
 
 MAX_CYCLES: Final = 3
 MAX_ATTEMPTS: Final = 10
@@ -145,6 +145,12 @@ MAIN_REFUSED_OPEN: Final = "First open the problem to see what is wrong. Then"
 MAIN_REFUSED_TASK: Final = "First do what the open task says. Then"
 MAIN_REFUSED_QUESTION: Final = "First answer the open question. Then"
 MAIN_REFUSED_FIX: Final = "Kuinn has a fix ready. To send it,"
+STOPPED_TEXT: Final = (
+    "Amazon does not sell this listing now because of a problem. {first} edit the text and save it "
+    "as a new version, and approve and send it. Kuinn keeps looking, and the listing comes back by "
+    "itself when Amazon sells it again."
+)
+"""A listing that was on sale: the version Amazon has is never sent again as it is here either."""
 
 
 # ---- labels ----
@@ -450,6 +456,8 @@ class ReadFacts:
     """An open ERROR is about the barcode and Amazon has the listing: no send carries another."""
     main_refused: bool = False
     """A published family that is not for sale for its main item alone (`only_parent_refused`)."""
+    stopped: bool = False
+    """A published listing the marketplace stopped after it was on sale (`status_sync.stopped`)."""
     other_errors: bool = False
     """An open ERROR row Kuinn has no repair for."""
     unconfirmed_by: str | None = None
@@ -506,7 +514,7 @@ def _own_way(f: ReadFacts) -> bool:
     )
 
 
-def _main_refused_text(f: ReadFacts) -> str:
+def _refused_text(text: str, f: ReadFacts) -> str:
     first = MAIN_REFUSED_OPEN
     if f.seller_tasks:
         first = MAIN_REFUSED_QUESTION
@@ -514,13 +522,15 @@ def _main_refused_text(f: ReadFacts) -> str:
         first = MAIN_REFUSED_TASK
     elif f.waiting_repairs and not f.other_errors:
         first = MAIN_REFUSED_FIX
-    return MAIN_REFUSED_TEXT.format(first=first)
+    return text.format(first=first)
 
 
 def next_step(state: str, f: ReadFacts) -> dict[str, Any]:
     if state == "live":
         if f.main_refused:
-            return {"kind": "none", "text": _main_refused_text(f)}
+            return {"kind": "none", "text": _refused_text(MAIN_REFUSED_TEXT, f)}
+        if f.stopped and not f.barcode_kept:
+            return {"kind": "none", "text": _refused_text(STOPPED_TEXT, f)}
         if f.waiting_repairs:
             fields = ", ".join(sorted(set(f.waiting_repairs)))[:200]
             return {
@@ -898,6 +908,7 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
     current = versions.get(listing.current_version_id) if listing.current_version_id else None
     latest = submissions[0] if submissions else None
     adds = adds_sizes(listing.marketplace) and await _is_family(uow, listing)
+    items = await uow.listing_items.for_listing(listing.id) if open_errors else []
     facts = ReadFacts(
         status=listing.status,
         status_reason=listing.status_reason,
@@ -912,7 +923,12 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
             j.status in LIVE_JOB and j.kind == "listing_status_sync" for j in jobs
         ),
         live_fix_job=any(j.status in LIVE_JOB for j in jobs if j.id in fix_job_ids),
-        latest_submission=None if latest is None else (latest.actor_type, latest.outcome),
+        latest_submission=(
+            None
+            # the send of an older version says nothing of the one the seller works on now
+            if latest is None or latest.listing_version_id != listing.current_version_id
+            else (latest.actor_type, latest.outcome)
+        ),
         cycles=cycles,
         open_blocking=bool(open_errors),
         marketplace_tasks=tuple(
@@ -979,11 +995,8 @@ async def build(uow: TenantUnitOfWork, listing: Any) -> dict[str, Any]:
         ),
         adds_sizes=adds,
         barcode_kept=await _barcode_kept(uow, listing, open_errors),
-        main_refused=(
-            adds
-            and bool(open_errors)
-            and only_parent_refused(listing, await uow.listing_items.for_listing(listing.id))
-        ),
+        main_refused=adds and bool(open_errors) and only_parent_refused(listing, items),
+        stopped=bool(open_errors) and stopped(listing, items),
         unconfirmed_by=(
             listing.marketplace.capitalize()
             if listing.status == "published"
