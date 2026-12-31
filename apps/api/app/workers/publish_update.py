@@ -15,8 +15,9 @@ brought in from the marketplace: their fields are chosen already. Nothing is sto
 - A pair of price and MRP that does not fit, or nothing at all to send, ends the job before anything
   is sent.
 
-`again` gives the same choice for a send that is taken up again, from its own file. A file that says
-nothing of it is judged anew by the caller, never taken for "everything".
+`again` gives the same choice for a send that is taken up again, from its own file (`kept`; a store
+that is down: later, as above). A file that says nothing of it is judged anew by the caller, never
+taken for "everything".
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from app.repositories.submissions import SendRow
 from app.repositories.uow import tenant_uow
 from app.services.publish_outcome import refusal_report
 from app.services.sent_check import PARTLY, READS_AT_ONCE, SENDS_MAX, TAKEN, refused_fields
-from app.services.submission_store import JudgedFile, read_body
+from app.services.submission_store import JudgedFile, read_body, read_judged
 from app.workers.errors import JobFailed, RetryableJobError
 
 log = get_logger(__name__)
@@ -232,6 +233,14 @@ def _refused_later(report: Mapping[str, Any]) -> frozenset[str]:
         and one.get("severity", Severity.ERROR.value) == Severity.ERROR.value
         and one.get("field") not in (None, "listing")
     )
+
+
+async def kept(key: str) -> JudgedFile | None:
+    """The plan in the file of a send that is taken up again; None when it has none."""
+    try:
+        return await read_judged(get_storage(), key)
+    except Exception as exc:  # down, or no right to read: the class only
+        raise _later("publish.record_unavailable", exc) from None
 
 
 async def _files(keys: Sequence[str]) -> dict[str, dict[str, Any]]:

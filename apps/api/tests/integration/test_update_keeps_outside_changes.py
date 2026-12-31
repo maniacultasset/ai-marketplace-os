@@ -479,6 +479,18 @@ async def test_an_item_the_marketplace_no_longer_shows_is_not_updated(
 # ---- when it cannot be judged ----
 
 
+def _store_is_down(patch: pytest.MonkeyPatch) -> None:
+    """No file of a send can be read."""
+    real = ObjectStorage.get
+
+    async def get(self: Any, bucket: str, key: str, **kw: Any) -> bytes:
+        if key.endswith("/payload.json"):
+            raise StorageUnavailable("down")
+        return await real(self, bucket, key, **kw)
+
+    patch.setattr(ObjectStorage, "get", get)
+
+
 @pytest.mark.parametrize("down", ["the store", "the marketplace", "one answer that cannot be read"])
 async def test_nothing_is_sent_while_it_cannot_be_judged(
     api: httpx.AsyncClient,
@@ -496,14 +508,7 @@ async def test_nothing_is_sent_while_it_cannot_be_judged(
     job_id = await _start(api, amz, newer)
     with monkeypatch.context() as patch:
         if down == "the store":
-            real = ObjectStorage.get
-
-            async def get(self: Any, bucket: str, key: str, **kw: Any) -> bytes:
-                if key.endswith("/payload.json"):
-                    raise StorageUnavailable("down")
-                return await real(self, bucket, key, **kw)
-
-            patch.setattr(ObjectStorage, "get", get)
+            _store_is_down(patch)
         elif down == "the marketplace":
             line.fault = lambda r: httpx.Response(500, json={}) if r.method == "GET" else None
         else:
@@ -558,6 +563,28 @@ async def test_a_send_with_no_answer_goes_again_as_it_was(
         assert _amounts(amz, sku) == (price - 50, mrp + 200)
         assert {p["path"] for p in second["patches"]} == {p["path"] for p in first["patches"]}
     assert _outcomes(amz, made)[-1] == (1, "update", "accepted", None)
+
+
+async def test_a_send_taken_up_again_waits_for_the_store(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, sku = await _on_sale(api, amz)
+    await amz.control(spapi_price={sku: {"our_price": "399"}})
+    newer = await _next(api, amz, made)
+    await amz.control(spapi_drop_after_write=[sku])
+    job_id = await _start(api, amz, newer)
+    assert await _run(job_id) == "retry"
+    writes = len(line.asked)
+    with monkeypatch.context() as patch:
+        _store_is_down(patch)
+        assert await _run(job_id) == "retry"
+    assert len(line.asked) == writes
+    assert _outcomes(amz, made)[-1] == (1, "update", "pending", None)
+    assert await _run(job_id) == "ended"  # later: the same request on the same row
+    first, second = line.bodies[sku][-2:]
+    assert first == second and _amounts(amz, sku)[0] == 399.0
+    assert _outcomes(amz, made)[1:] == [(1, "update", "accepted", None)]
+    assert amz.pub.listing(made.listing_id)["status"] == "published"
 
 
 async def test_a_retry_carries_no_more_than_what_changed(
