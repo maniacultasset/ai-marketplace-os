@@ -195,9 +195,6 @@ async def _sends(tenant_id: uuid.UUID, item: AdapterListing) -> tuple[list[PastS
         by_sku = None
         if row.outcome == PARTLY:
             by_sku = {sku: paths for (send, sku), paths in refused.items() if send == row.id}
-        late = _refused_later(reports.get(row.id, {}))
-        if late and len(item.units()) == 1:
-            by_sku, late = {item.seller_sku: late}, frozenset()
         out.append(
             PastSend(
                 operation=row.operation,
@@ -205,7 +202,7 @@ async def _sends(tenant_id: uuid.UUID, item: AdapterListing) -> tuple[list[PastS
                 at=row.responded_at,
                 state=_state(row),
                 refused=by_sku,
-                unsure=late,
+                unsure=_refused_later(reports.get(row.id, {})),
                 silent=frozenset(silent.get(row.payload_key, ())),
             )
         )

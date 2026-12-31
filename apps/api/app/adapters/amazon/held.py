@@ -9,7 +9,8 @@ shows now.
 1. the version's value is not the one Amazon last took, or Amazon never took one: it goes;
 2. it is the same: it stays out, whatever Amazon shows. The seller changed it there, or Amazon did;
    "Send again" and "Keep" are the way to decide on such a difference;
-3. but Amazon shows the value of a later send that got no answer: that one is Kuinn's, so it goes;
+3. but Amazon shows another value that is Kuinn's own, of a send with no answer or one that is not
+   sure (below): it goes;
 4. not known what Amazon last took (`{"unknown": true}`): a price goes only when Amazon has none, or
    has one Kuinn sent; a text when this version changed it; a fact stays out; a photo goes;
 5. nothing left at all: one text that Amazon shows exactly as the version has it, which changes
@@ -17,10 +18,14 @@ shows now.
    read refused, every item with nothing left gets one: Amazon has to look at each again.
 
 **What Amazon last took** of one attribute is searched from the newest send back. A send counts when
-Amazon took it, without what Amazon refused of it. `left_out` in its file hands on an older value;
-`dropped`, or a full send of the item that does not name the attribute, ends the search: there is
-none any more. A price is never taken for gone that way, and nothing is of an item the file does
-not name. A file from before the record is read by the facts and the text it holds.
+Amazon took it, without what Amazon refused of it. What a later read refused was taken at first and
+can still be there, so it is not sure: that value and the older one both count, and the version's
+value goes only when it is none of them, when Amazon shows another one of them, or when Amazon has
+none. A photo that is not sure goes, as Amazon's copy cannot be compared. `left_out` in its file
+hands on an older value; `dropped`, or a full send of the item that does not name the attribute,
+ends the search: there is none any more. A price is never taken for gone that way, and nothing is of
+an item the file does not name. A file from before the record is read by the facts and the text it
+holds.
 
 **Price and MRP** are judged alone but share one attribute, so when one of them changed the other goes
 as Amazon has it. A pair that does not fit, and a price Amazon keeps where it cannot be read, stop
@@ -32,7 +37,7 @@ the update (`UpdateStoppedError`).
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Final
@@ -122,7 +127,8 @@ class _Taken:
     known: bool
     values: tuple[Any, ...] = ()
     """Empty: none. More than one: it is one of these, and which is not sure."""
-    since: str | None = None
+    since: tuple[str | None, ...] = ()
+    """When each of `values` was sent."""
     sure: bool = True
     handed_on: bool = False
     """The send left it out: an older one was taken with it, whatever became of this one."""
@@ -198,7 +204,7 @@ class _File:
 
     def value(self, sku: str, name: str) -> _Taken | None:
         """What this file says of one attribute; None: nothing, so an older send answers."""
-        at = None if self.send.at is None else self.send.at.isoformat()
+        at = (None if self.send.at is None else self.send.at.isoformat(),)
         if not self.send.body:
             return _UNKNOWN
         if name in _texts(self._part_list("dropped", sku)):
@@ -207,8 +213,15 @@ class _File:
             kept = _mapping(self.left(sku)[name])
             if "value" not in kept:
                 return _UNKNOWN
-            value = _plain(name, kept["value"])
-            return _Taken(True, (value,), kept.get("since"), handed_on=True)
+            rest = kept.get("maybe")
+            values = [kept["value"], *(rest if isinstance(rest, list) else ())]
+            return _Taken(
+                True,
+                tuple(_plain(name, value) for value in values),
+                (kept.get("since"),) * len(values),
+                sure=rest is None,
+                handed_on=True,
+            )
         if not self.recorded:
             return self._from_facts(sku, name, at)
         if not isinstance(self.send.body.get("sent"), Mapping):
@@ -230,7 +243,7 @@ class _File:
     def _part_list(self, key: str, sku: str) -> Any:
         return _mapping(self.send.body.get(key)).get(sku)
 
-    def _from_facts(self, sku: str, name: str, at: str | None) -> _Taken | None:
+    def _from_facts(self, sku: str, name: str, at: tuple[str | None]) -> _Taken | None:
         if self.send.operation not in FULL:
             return None
         one = self.old(sku)
@@ -345,7 +358,7 @@ def _last_taken(
     paths = PRICE_PATHS if name in HALF_PATH else feeds
     maybe: list[Any] = []
     open_values: list[Any] = []
-    since: str | None = None
+    since: list[str | None] = []
     refused_once = False
     for file in files:
         if file.send.state == "other":
@@ -366,18 +379,19 @@ def _last_taken(
             if named is not None and (own & named or whole_item(sku, named)):
                 refused_once = True
                 continue
-            since = since or got.since
+            since += got.since
             maybe += got.values
             if (refused is not None and named is None) or own & file.send.unsure:
                 continue
         elif got.values:
-            since = since or got.since
+            since += got.since
             maybe += got.values
         if not maybe:
             return _NONE, open_values
-        return _Taken(True, tuple(maybe), since, sure=len(maybe) == 1), open_values
+        sure = got.sure and len(maybe) == 1
+        return _Taken(True, tuple(maybe), tuple(since), sure), open_values
     if maybe:
-        return _Taken(True, tuple(maybe), since, sure=False), open_values
+        return _Taken(True, tuple(maybe), tuple(since), sure=False), open_values
     return (_NONE if refused_once else _UNKNOWN), open_values
 
 
@@ -426,6 +440,32 @@ def _named_amounts(files: Sequence[_File], sku: str, half: str) -> set[Decimal]:
 class _Verdict:
     goes: bool
     taken: _Taken
+    """What Amazon last took. For what stays out it starts with the version's own value."""
+
+
+def _against(
+    taken: _Taken,
+    open_values: Sequence[Any],
+    same: Callable[[Any], bool],
+    shows: Callable[[Any], bool],
+    *,
+    there: bool,
+    none: bool,
+) -> _Verdict:
+    """Rules 1 to 3 for a value Amazon is known to have taken, or never to have. `same`: a value is
+    the version's; `shows`: Amazon shows it; `there`: Amazon shows one at all; `none`: it surely
+    has none."""
+    ours = next((n for n, value in enumerate(taken.values) if same(value)), None)
+    if ours is None:
+        return _Verdict(True, taken)
+    others = [value for value in (*open_values, *taken.values) if not same(value)]
+    if any(shows(value) for value in others) or (none and not taken.sure):
+        return _Verdict(True, taken)
+    # another value there is none of Kuinn's; with no value to read, each of them can be there
+    rest = [] if there else others
+    values = (taken.values[ours], *rest)
+    since = (taken.since[ours],) * len(values)
+    return _Verdict(False, _Taken(True, values, since, sure=there or (taken.sure and not rest)))
 
 
 def _judged_half(
@@ -436,11 +476,14 @@ def _judged_half(
     if not taken.known:
         named = theirs is not None and theirs in _named_amounts(files, sku, half)
         return _Verdict(shown.no_price or named, taken)
-    if not taken.values or ours not in taken.values:
-        return _Verdict(True, taken)
-    if theirs is not None and theirs != ours and theirs in open_values:
-        return _Verdict(True, taken)
-    return _Verdict(not taken.sure and shown.no_price, taken)
+    return _against(
+        taken,
+        open_values,
+        lambda value: bool(value == ours),
+        lambda value: bool(value == theirs),
+        there=theirs is not None,
+        none=shown.no_price,
+    )
 
 
 def _judged(
@@ -453,19 +496,20 @@ def _judged(
     changed_text: Collection[str],
 ) -> _Verdict:
     taken, open_values = _last_taken(files, sku, name, feeds)
+    photo = name in IMAGE_NAMES
     if not taken.known:
-        photo = name in IMAGE_NAMES
         return _Verdict(photo or bool(set(feeds).intersection(changed_text)), taken)
-    if not any(_same(ours, value) for value in taken.values):
-        return _Verdict(True, taken)
-    if name in IMAGE_NAMES:  # Amazon's copy has another address, so it cannot be compared
-        return _Verdict(False, taken)
+    if photo:  # Amazon's copy has another address, so it cannot be compared
+        return _Verdict(not taken.sure or ours not in taken.values, taken)
     theirs = shown.attributes.get(name)
-    if theirs and any(
-        not _same(value, ours) and judge_value(name, value, theirs) for value in open_values
-    ):
-        return _Verdict(True, taken)
-    return _Verdict(not taken.sure and shown.whole and not theirs, taken)
+    return _against(
+        taken,
+        open_values,
+        lambda value: _same(value, ours),
+        lambda value: bool(theirs) and judge_value(name, value, theirs),
+        there=bool(theirs),
+        none=shown.whole and not theirs,
+    )
 
 
 def _pair(
@@ -504,8 +548,9 @@ def _pair(
 def _entry(taken: _Taken, name: str, paths: Sequence[str]) -> dict[str, Any]:
     if not taken.known:
         return {"unknown": True, "paths": sorted(paths)}
-    value = str(taken.values[0]) if name in HALF_PATH else taken.values[0]
-    return {"value": value, "since": taken.since, "paths": sorted(paths)}
+    value, *rest = (str(v) if name in HALF_PATH else v for v in taken.values)
+    maybe = {} if taken.sure else {"maybe": rest}
+    return {"value": value, "since": taken.since[0], "paths": sorted(paths), **maybe}
 
 
 def _held(

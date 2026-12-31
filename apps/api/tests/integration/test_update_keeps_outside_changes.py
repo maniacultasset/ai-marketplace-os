@@ -23,15 +23,16 @@ from app.adapters.storage import ObjectStorage, StorageUnavailable, get_storage,
 from app.repositories.uow import tenant_uow
 from app.workers.publish_update import GONE_MESSAGE, NOTHING_NEW_MESSAGE
 
+from . import failure_support
 from .conftest import LOCAL_HOSTS
 from .failure_support import RETRYABLE_CODE, AmzWorld, amz
 from .publish_support import approved, publish_one, retry
 from .review_support import OPERATOR, OWNER, Made, edited, open_issue
 from .test_corrected_fact_resend import ORIGIN, _approve, _correct
 from .test_family_stop_points import Family, Line, _new, line
-from .test_first_refusals import _sku
+from .test_first_refusals import OWN_WORDS, _committed_rows, _sku
 from .test_first_send_existing_sku import _outcomes, _run, _said, _send, _start
-from .test_late_refusal_correction import _refused_later
+from .test_late_refusal_correction import APPROVAL, _refused_later
 from .test_publish_identifiers import _new_version, _stored
 from .test_sent_check_api import _on, _read, _view
 from .test_sent_keep_api import keep
@@ -364,6 +365,131 @@ async def test_the_alert_after_72_hours_tells_what_was_left_out(
         job_id=made.job_id,
     )
     assert (out["sent_opened"], out["sent_closed"]) == ((1, 0) if known else (0, 0))
+
+
+# ---- a value a later read refused ----
+
+
+def _refuse(amz: AmzWorld, sku: str, *names: str) -> None:
+    """The next read of `sku` shows a refusal that ends its send and names these attributes; it
+    keeps what it was sent."""
+    amz.state.spapi_get.pop(sku, None)
+    (key,) = [k for k in amz.state.spapi_items if k[1] == sku]
+    amz.state.spapi_items[key]["issues"] = [
+        {"code": code, "message": OWN_WORDS, "severity": "ERROR", "attributeNames": about}
+        for code, about in (APPROVAL, *(("90193", [name]) for name in names))
+    ]
+
+
+async def _refused_price(
+    api: httpx.AsyncClient, amz: AmzWorld, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Made, str, float]:
+    """(a listing on sale whose new price a later read refused, its SKU, the price before)."""
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    made, sku = await _on_sale(api, amz)
+    price, _mrp = _amounts(amz, sku)
+    await _correct(api, amz, made, selling_price=f"{price - 50:.2f}")
+    newer = await _next(api, amz, made)
+    await _send(api, amz, newer)
+    _refuse(amz, sku, OFFER)
+    await _sync(amz.pub, made.listing_id)
+    assert _outcomes(amz, made)[-1][:3] == (1, "update", "rejected")
+    assert _amounts(amz, sku)[0] == price - 50
+    return newer, sku, price
+
+
+async def _put_back(
+    api: httpx.AsyncClient, amz: AmzWorld, made: Made, price: float, **product: Any
+) -> Made:
+    """The seller sets the price in Kuinn to what it was, and a teammate approves it."""
+    fixed = await _correct(api, amz, made, selling_price=f"{price:.2f}", **product)
+    assert fixed.version_id != made.version_id
+    assert (await _approve(api, amz, fixed))["http_status"] == 200
+    return fixed
+
+
+async def test_a_price_put_back_after_a_later_refusal_goes(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, sku, price = await _refused_price(api, amz, monkeypatch)
+    fixed = await _put_back(api, amz, made, price)
+    await _send(api, amz, fixed)
+    assert OFFER in _carried(line, sku) and _amounts(amz, sku)[0] == price
+    assert _outcomes(amz, made)[-1] == (1, "update", "accepted", None)
+    # it is known now: the next update leaves what the seller sets there
+    await amz.control(spapi_price={sku: {"our_price": "399"}})
+    await _send(api, amz, await _next(api, amz, fixed))
+    assert OFFER not in _carried(line, sku) and _amounts(amz, sku)[0] == 399.0
+
+
+async def test_a_title_put_back_after_a_later_refusal_goes(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    made, sku = await _on_sale(api, amz)
+    title = _stored(amz, sku)["item_name"][0]["value"]
+    newer = await _write(api, amz, made, title="Another title of the seller")
+    await _send(api, amz, newer)
+    _refuse(amz, sku, "item_name")
+    await _sync(amz.pub, made.listing_id)
+    assert _outcomes(amz, made)[-1][:3] == (1, "update", "rejected")
+    await _send(api, amz, await _write(api, amz, newer, title=title))
+    assert set(_carried(line, sku)) == {"item_name"}
+    assert _stored(amz, sku)["item_name"][0]["value"] == title
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["as it was refused", "put back"])
+async def test_a_price_the_seller_set_there_after_a_later_refusal_stays(
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    line: Line,
+    monkeypatch: pytest.MonkeyPatch,
+    back: bool,
+) -> None:
+    made, sku, price = await _refused_price(api, amz, monkeypatch)
+    await amz.control(spapi_price={sku: {"our_price": "399"}})
+    made = (
+        await _put_back(api, amz, made, price)
+        if back
+        else await _write(api, amz, made, title="Only a new title")
+    )
+    for _ in range(2):
+        await _send(api, amz, made)
+        assert OFFER not in _carried(line, sku) and _amounts(amz, sku)[0] == 399.0
+        # the file keeps the value of this version, with the day it went out
+        kept = (await _file(amz, made))["left_out"][sku]["price"]
+        sent = amz.pub.submissions(made.listing_id)[0 if back else 1]["responded_at"]
+        ours = price if back else price - 50
+        assert (float(kept["value"]), datetime.fromisoformat(kept["since"])) == (ours, sent)
+        made = await _next(api, amz, made)
+
+
+async def test_a_price_of_one_size_put_back_after_a_later_refusal_goes(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(failure_support, "ERROR_MAP", _committed_rows())
+    one = await _family_on_sale(api, amz)
+    small, medium, *_rest = one.sizes
+    price, _mrp = _amounts(amz, medium)
+    product = amz.pub.scalar("SELECT id FROM products WHERE sku = %s", [medium])
+    await _correct(api, amz, one.made, product=product, selling_price=f"{price - 50:.2f}")
+    newer = await _next(api, amz, one.made)
+    await _start_and_end(api, amz, newer)
+    for sku in one.sizes:
+        _refuse(amz, sku, *([OFFER] if sku == medium else []))
+    await _sync(amz.pub, one.made.listing_id)
+    assert _outcomes(amz, newer)[-1][:3] == (1, "update", "rejected")
+    await amz.control(spapi_price={small: {"our_price": "398"}})
+
+    fixed = await _put_back(api, amz, newer, price, product=product)
+    await _start_and_end(api, amz, fixed)
+    assert OFFER in _carried(line, medium) and _amounts(amz, medium)[0] == price
+    assert OFFER not in _carried(line, small) and _amounts(amz, small)[0] == 398.0
+    # then a new title: no price of any size goes
+    await amz.control(spapi_price={medium: {"our_price": "399"}})
+    await _start_and_end(api, amz, await _next(api, amz, fixed))
+    assert not [sku for sku in one.sizes if OFFER in _carried(line, sku)]
+    assert (_amounts(amz, small)[0], _amounts(amz, medium)[0]) == (398.0, 399.0)
 
 
 # ---- the stops, and the step each one names ----
