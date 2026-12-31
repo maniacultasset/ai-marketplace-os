@@ -14,7 +14,7 @@ use (P0 and P1 block launch); **P2** a wrong answer or state with no data or sec
 skip), `waived` (a waiver row elsewhere), `known gap` (recorded, owned, not launch-blocking).
 
 Test ids: `path::test` is a pytest test, `path#leg` an acceptance leg or e2e step, `make <t>` a
-make target. Commands: `AT` = `make api-tests api-tests-integration` (the two required shards);
+make target. Commands: `AT` = `make api-tests api-tests-integration api-tests-integration-2` (the three required shards);
 `ISO` = `make tenant-isolation`.
 
 ## Checks

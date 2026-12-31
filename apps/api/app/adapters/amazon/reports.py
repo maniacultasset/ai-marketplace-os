@@ -4,7 +4,8 @@
 named (`SpApiClient.get_report_document`):
 
 - The link must pass `definitions.check_link` under `REPORT_LINK_POLICY` (`https`, port 443, no
-  userinfo, no IP literal, a host under `.amazonaws.com`); the host is resolved once and every
+  userinfo, no IP literal, a host under `.amazonaws.com` or `.cloudfront.net`, the two Amazon
+  names in its own answers); the host is resolved once and every
   address must be public; the request connects to that address with `Host` and the TLS server
   name set to the host (`definitions.pinned_request`), as the PTD schema download does.
 - Local only (B8, PLAN D14): with `app_env == "local"` and a link whose origin (scheme, host,
@@ -60,7 +61,9 @@ from app.core.logging import get_logger
 
 log = get_logger(__name__)
 
-REPORT_LINK_POLICY: Final = LinkPolicy((".amazonaws.com",))
+# Amazon's answer names a file on S3 or on its CloudFront network. Both serve other people's files
+# too: the link is trusted because Amazon's signed-in answer gave it, and no token goes with it.
+REPORT_LINK_POLICY: Final = LinkPolicy((".amazonaws.com", ".cloudfront.net"))
 LOG_PATH: Final = "<report document>"
 _GZIP_WBITS: Final = 16 + zlib.MAX_WBITS
 _CHUNK: Final = 64 * 1024

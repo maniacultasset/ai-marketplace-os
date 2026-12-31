@@ -10,7 +10,7 @@
 |---|---|---|
 |  |  |  |
 
-## Checks (all 11 green before merge)
+## Checks (all 12 green before merge)
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -18,6 +18,7 @@
 | `api-typecheck` |  |  |
 | `api-tests` |  |  |
 | `api-tests-integration` |  |  |
+| `api-tests-integration-2` |  |  |
 | `tenant-isolation` |  |  |
 | `contracts` |  |  |
 | `schemas-drift` |  |  |
