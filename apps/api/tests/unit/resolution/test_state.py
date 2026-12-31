@@ -186,6 +186,44 @@ def test_a_family_with_only_its_main_item_refused_reads_its_step(
     assert next_step("live", ReadFacts(status="published")) == {"kind": "none"}
 
 
+STOPPED = "Amazon does not sell this listing now because of a problem. "
+BACK = " The listing then comes back by itself when Amazon sells it again."
+NEW_TEXT = "the text and save it as a new version, then approve and send it."
+ELSE = " If not, send nothing and solve it in Seller Central."
+
+
+@pytest.mark.parametrize(
+    ("more", "words"),
+    [
+        (
+            {"other_errors": True},
+            "First open the problem. If the text is the cause, edit it and "
+            f"save it as a new version, then approve and send it.{ELSE}",
+        ),
+        (
+            {"marketplace_tasks": (T(),), "seller_tasks": (T(),), "other_errors": True},
+            "First do what the open task says. Send nothing until the stop is over.",
+        ),
+        (
+            {"seller_tasks": (T(),), "other_errors": True},
+            "First answer the question. If that is the cause, edit " f"{NEW_TEXT}{ELSE}",
+        ),
+        (
+            {"waiting_repairs": ("facts.gender",)},
+            f"Kuinn has a fix ready. To send it, edit {NEW_TEXT}",
+        ),
+    ],
+    ids=["a problem", "a task", "a question", "a fix"],
+)
+def test_a_stopped_listing_is_told_when_to_send_and_when_to_wait(
+    more: dict[str, Any], words: str
+) -> None:
+    facts = ReadFacts(status="published", stopped=True, open_blocking=True, **more)
+    step = next_step(state_of(facts), facts)
+    assert step == {"kind": "none", "text": f"{STOPPED}{words}{BACK}"}
+    ResolutionOut.model_validate({"state": "live", "cycles_used": 0, "next_step": step})
+
+
 # ---- labels ----
 
 

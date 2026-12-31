@@ -14,30 +14,39 @@ from . import failure_support
 from .conftest import LOCAL_HOSTS
 from .failure_support import AmzWorld, amz
 from .publish_support import approved, publish_one
-from .review_support import Made
+from .review_support import OWNER, Made
 from .test_corrected_fact_resend import _open_errors
-from .test_family_stop_points import Family, Line, line
+from .test_family_stop_points import Family, Line, _new, line
 from .test_family_third_send import _step
 from .test_first_refusals import OWN_WORDS, _close, _committed_rows, _sku
 from .test_first_send_existing_sku import _outcomes, _send
 from .test_question_closes_with_refusal import _asked, _closed
 from .test_status_sync_not_buyable import _sync
-from .test_update_keeps_outside_changes import _carried, _family_on_sale, _next, _on_sale, _write
+from .test_status_sync_update import _shows, _title
+from .test_update_keeps_outside_changes import (
+    _carried,
+    _family_on_sale,
+    _next,
+    _on_sale,
+    _start_and_end,
+    _write,
+)
 
 pytestmark = pytest.mark.allow_hosts(LOCAL_HOSTS)
 __all__ = ["amz", "line"]
 
 NEW_VERSION = (
-    "If this version cannot be sent again, edit the text and save it as a new version, then approve "
-    "and send it."
+    "If Amazon stopped a listing that was on sale, send nothing until the stop is over. If this "
+    "version cannot be sent again, edit the text and save it as a new version, then approve and "
+    "send it."
 )
 START = "Amazon does not sell this listing now because of a problem. "
-SEND = (
-    "edit the text and save it as a new version, and approve and send it. Kuinn keeps looking, and "
-    "the listing comes back by itself when Amazon sells it again."
+BACK = " The listing then comes back by itself when Amazon sells it again."
+OPEN = (
+    f"{START}First open the problem. If the text is the cause, edit it and save it as a new version, "
+    f"then approve and send it. If not, send nothing and solve it in Seller Central.{BACK}"
 )
-OPEN = f"{START}First open the problem to see what is wrong. Then {SEND}"
-TASK = f"{START}First do what the open task says. Then {SEND}"
+TASK = f"{START}First do what the open task says. Send nothing until the stop is over.{BACK}"
 
 
 def _stop(amz: AmzWorld, sku: str, code: str = "90220") -> None:
@@ -149,6 +158,114 @@ async def test_a_family_that_is_stopped_comes_back(
     assert _is(amz, listing) == LIVE and _open_errors(amz, one.made) == []
 
 
+async def _with_a_size_out_of_stock(
+    api: httpx.AsyncClient, amz: AmzWorld, how: str
+) -> tuple[Made, Family]:
+    """Partly on sale, with a send that no read has settled: the last size has no stock."""
+    if how == "first send":
+        one = await _new(amz)
+        await _start_and_end(api, amz, one.made)
+        made = one.made
+        for sku in one.sizes[:-1]:
+            amz.state.spapi_get[sku], amz.state.spapi_stock[sku] = "buyable", [5]
+        amz.state.spapi_get[one.sizes[-1]] = "inactive"
+    else:
+        one = await _family_on_sale(api, amz)
+        amz.state.spapi_get[one.sizes[-1]] = "inactive"
+        await _sync(amz.pub, one.made.listing_id)
+        old = _title(amz, one.sizes[0])
+        made = await _next(api, amz, one.made)
+        await _start_and_end(api, amz, made)
+        if how == "an update that waits":
+            await _shows(amz, one.sizes[0], old)
+    await _sync(amz.pub, made.listing_id)
+    assert _is(amz, made.listing_id) == ("published", None, "partially_live")
+    assert _outcomes(amz, made)[-1][2] == "accepted"
+    return made, one
+
+
+@pytest.mark.parametrize("how", ["first send", "an update that is shown", "an update that waits"])
+async def test_a_family_with_a_size_out_of_stock_comes_back(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, how: str
+) -> None:
+    made, one = await _with_a_size_out_of_stock(api, amz, how)
+    listing = made.listing_id
+    for sku in one.sizes:
+        _stop(amz, sku)
+    for _ in range(3):
+        await _sync(amz.pub, listing)
+        assert _is(amz, listing) == STOPPED and _outcomes(amz, made)[-1][2] == "accepted"
+    assert await _step(api, amz, made) == ("live", "none", OPEN)
+    for sku in one.sizes:
+        _restore(amz, sku)
+    await _sync(amz.pub, listing)
+    assert _is(amz, listing) == LIVE and _open_errors(amz, made) == []
+
+
+@pytest.mark.parametrize("how", ["first send", "an update that is shown"])
+async def test_sizes_that_are_stopped_one_after_the_other_come_back(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, how: str
+) -> None:
+    made, one = await _with_a_size_out_of_stock(api, amz, how)
+    listing = made.listing_id
+    for sku in one.sizes:
+        _stop(amz, sku)
+        await _sync(amz.pub, listing)
+    assert _is(amz, listing) == STOPPED
+    for sku in one.sizes:
+        _restore(amz, sku)
+    await _sync(amz.pub, listing)
+    assert _is(amz, listing) == LIVE and _open_errors(amz, made) == []
+
+
+# ---- a stopped listing that is not found ----
+
+
+async def _home(api: httpx.AsyncClient, amz: AmzWorld) -> dict[str, int]:
+    out = {}
+    for bucket in ("live", "in_progress", "problem", "inactive"):
+        read = await api.get(f"/api/v1/listings?bucket={bucket}", headers=amz.world.headers(OWNER))
+        assert read.status_code == 200, read.text
+        out[bucket] = len(read.json()["data"])
+    return {name: count for name, count in out.items() if count}
+
+
+async def test_a_stopped_listing_that_is_not_found_stays_a_problem(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    made, sku = await _on_sale(api, amz)
+    listing = made.listing_id
+    _stop(amz, sku)
+    await _sync(amz.pub, listing)
+    amz.state.spapi_get[sku] = "gone"
+    for _ in range(11):  # more than all the counted reads
+        await _sync(amz.pub, listing)
+        assert _is(amz, listing) == STOPPED
+        assert await _home(api, amz) == {"problem": 1}
+        assert await _step(api, amz, made) == ("live", "none", OPEN)
+    _restore(amz, sku)
+    await _sync(amz.pub, listing)
+    assert _is(amz, listing) == LIVE and await _home(api, amz) == {"live": 1}
+
+
+async def test_a_stopped_family_that_is_not_found_stays_a_problem(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    """Also with a size that only had no stock when the others were stopped."""
+    one = await _family_on_sale(api, amz)
+    listing = one.made.listing_id
+    for sku in one.sizes[:-1]:
+        _stop(amz, sku)
+    amz.state.spapi_get[one.sizes[-1]] = "inactive"
+    await _sync(amz.pub, listing)
+    assert _is(amz, listing) == STOPPED
+    for sku in one.sizes:
+        amz.state.spapi_get[sku] = "gone"
+        await _sync(amz.pub, listing)
+        assert _is(amz, listing) == STOPPED
+        assert await _home(api, amz) == {"problem": 1}
+
+
 # ---- a send that is refused before it was on sale ----
 
 
@@ -162,6 +279,22 @@ async def test_a_first_send_refused_before_it_was_on_sale_ends_as_refused(
     amz.state.spapi_get[sku] = before
     await _sync(amz.pub, made.listing_id)
     assert amz.pub.listing(made.listing_id)["status"] == "published"
+    _stop(amz, sku)
+    await _sync(amz.pub, made.listing_id)
+    assert _is(amz, made.listing_id) == ("failed", "marketplace_rejected", "rejected")
+    assert _outcomes(amz, made)[-1][2] == "rejected"
+
+
+async def test_a_new_text_sent_while_the_stop_stands_is_answered_by_it(
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line
+) -> None:
+    """The rule of every first look. It is why the step says to send only when the text is wrong."""
+    made, sku = await _on_sale(api, amz)
+    _stop(amz, sku)
+    await _sync(amz.pub, made.listing_id)
+    assert await _step(api, amz, made) == ("live", "none", OPEN)
+    newer = await _write(api, amz, made, description="Other words for it.")
+    await _send(api, amz, newer)
     _stop(amz, sku)
     await _sync(amz.pub, made.listing_id)
     assert _is(amz, made.listing_id) == ("failed", "marketplace_rejected", "rejected")

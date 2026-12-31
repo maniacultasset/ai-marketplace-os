@@ -430,11 +430,13 @@ def staff_step(action: str) -> tuple[str, str]:
 
 
 _NEW_VERSION: Final = (
-    "If this version cannot be sent again, edit the text and save it as a new version, then approve "
-    "and send it."
+    "If Amazon stopped a listing that was on sale, send nothing until the stop is over. If this "
+    "version cannot be sent again, edit the text and save it as a new version, then approve and "
+    "send it."
 )
-"""A listing that stays published while Amazon refuses it never sends its version a second time. The
-task is shared by the listings of the account, so its text holds for both."""
+"""A listing that stays published while Amazon refuses it never sends its version a second time, and
+one that was on sale comes back by itself. The task is shared by the listings of the account, so its
+text holds for all of them."""
 
 
 def seller_central_step(

@@ -1272,6 +1272,64 @@ def test_a_send_that_is_refused_ends_as_it_always_did(
     assert (d.listing_to, d.submission_to) == ("blocked", "rejected")
 
 
+def _both(state: str | None, **given: Any) -> Any:
+    return _decide([ItemRead("A", state), ItemRead("B", state)], sold_before=True, **given)
+
+
+@pytest.mark.parametrize(
+    ("before", "since", "is_stop"),
+    [
+        (("live", "inactive"), "", True),  # one size had no stock
+        (("live", "removed"), "", True),
+        (("live", "rejected"), "AB", True),  # stopped one after the other
+        (("live", "rejected"), "A", False),  # the send was refused for this size
+        (("live", "processing"), "A", False),  # the first answer for this size
+        (("live", "processing"), "", False),
+    ],
+)
+@pytest.mark.parametrize("errors", [(), _permission()], ids=["an error", "an approval"])
+def test_a_family_partly_on_sale_is_stopped_beside_its_open_send(
+    before: tuple[str, str], since: str, is_stop: bool, errors: Any
+) -> None:
+    d = _decide(
+        [ItemRead("A", "rejected", errors=errors), ItemRead("B", "rejected", errors=errors)],
+        current="partially_live",
+        previous=dict(zip("AB", before, strict=True)),
+        sold_before=True,
+        sold_since=frozenset(since),
+    )
+    if is_stop:
+        assert (d.listing_to, d.submission_to, d.marketplace_state) == (None, None, "inactive")
+    else:
+        assert d.listing_to in ("failed", "blocked") and d.submission_to == "rejected"
+
+
+def test_a_sale_after_the_send_is_known_when_the_stock_ended_between_two_stops() -> None:
+    given: dict[str, Any] = {"current": "inactive", "previous": {"A": "inactive", "B": "inactive"}}
+    assert _both("rejected", **given, sold_since=frozenset("A")).listing_to is None
+    assert _both("rejected", **given).listing_to == "failed"
+
+
+@pytest.mark.parametrize("open_", [True, False])
+def test_a_stopped_listing_that_is_not_found_stays_stopped(open_: bool) -> None:
+    for polls in range(MAX_POLLS + 1):
+        d = _both(
+            None,
+            current="inactive",
+            polls=polls,
+            previous={"A": "rejected", "B": "inactive"},
+            open_=open_,
+        )
+        assert (d.listing_to, d.submission_to, d.event) == (None, None, None)
+        assert (d.marketplace_state, d.items) == ("inactive", {"A": "rejected", "B": "inactive"})
+        assert d.next_in is not None and d.held is False
+
+
+def test_a_refused_item_that_was_never_on_sale_waits_when_it_is_not_found() -> None:
+    d = _decide([ItemRead("A", None)], current="inactive", previous={"A": "rejected"})
+    assert (d.marketplace_state, d.items) == ("processing", {"A": "processing"})
+
+
 def test_a_stopped_family_is_not_a_refused_main_item() -> None:
     listing = SimpleNamespace(status="published", marketplace_state="inactive")
 
