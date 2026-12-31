@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 from app.api.v1.schemas.competitors import TEXT_MAX, TitleWordOut
 from app.core.resolved_facts import Classification
+from app.services import photo_facts
+from app.services.market_data import product_words
 from app.services.market_data.own_product import own_product
 from app.services.market_data.own_words import text_says
 from app.services.market_data.shown_facts import found_items
@@ -208,3 +210,47 @@ def test_a_run_of_letters_too_long_for_a_word_is_no_word(run: str) -> None:
 )
 def test_the_text_says_a_fact(fact: str, value: str, text: str, says: bool) -> None:
     assert text_says(text, fact, value) is says
+
+
+def test_a_text_is_folded_once_for_a_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    real = photo_facts.fold
+
+    def spy(text: str) -> str:
+        seen.append(text)
+        return real(text)
+
+    monkeypatch.setattr(product_words, "fold", spy)
+    product_words._tokens.cache_clear()
+    typed = "worn on evenings and holidays"
+    for _ in range(3):
+        _words(five(), occasion=typed)
+    assert seen.count(typed) == 1
+
+
+def test_the_words_of_a_text_are_a_new_list_each_time() -> None:
+    first = product_words.tokens("Slim fit")
+    first.append("changed")
+    assert product_words.tokens("Slim fit") == ["slim", "fit"]
+
+
+def test_the_words_of_a_text_in_its_folded_form() -> None:
+    text = "\N{VULGAR FRACTION ONE HALF} " * 250  # each sign folds to `1/2`
+    words = product_words.tokens(text)
+    assert words[:2] == ["1", "2"]
+    assert len(words) * 2 <= len(text) + product_words.FOLD_ROOM
+    long = "cotton " * 285 + "linen"  # 2,000 letters: a plain text keeps its last word
+    assert product_words.tokens(long)[-1] == "linen"
+
+
+def test_an_own_text_has_a_length_limit_and_a_normal_one_is_kept() -> None:
+    def said(**attributes: Any) -> Any:
+        return own_product(product_facts(**attributes), saved_at=NOW)
+
+    assert said(occasion="Evening wear").describing["occasion"] == "Evening wear"
+    assert len(said(occasion="evening " * 250).describing["occasion"]) <= 500
+    halves = "\N{VULGAR FRACTION ONE HALF}" * 200
+    assert len(said(fit=halves).facts["fit"].values[0]) <= 200
+    assert said(fit="\N{VULGAR FRACTION ONE HALF}").facts["fit"].values == (
+        "\N{VULGAR FRACTION ONE HALF}",
+    )
