@@ -116,12 +116,13 @@ first, so 0047 chains on 0049.
 - `apps/api/tests/meta/test_gcp_deploy.py` refuses a pin that is not in its lists. While
   `V2_ENGINE_GATE_PASSED` is False the pin must be in `V2_PRE_ENGINE_PIPELINE_REFS` or
   `V2_ENGINE_NO_FIX_PIPELINE_REFS`. It has been True since the v0.11.0 pin (#264, 17 Dec).
-- Pin at this file's commit: v0.16.1 (`e00c871e`, `propose_fix`, so fixes run). Rollback: release the image
-  before it (backend `b4503535` with v0.16.0), not the pin alone; no switch moves, and `ENGINE-PIN.md`
+- Pin at this file's commit: v0.16.2 (`ff21bc2b`, `propose_fix`, so fixes run). Rollback: v0.16.1 (`e00c871e`), alone, or
+  the image before the pin (backend `75588349`); no switch moves (`ENGINE-PIN.md`).
+- One step further back, from v0.16.1 (`e00c871e`): release the image before that one (backend `b4503535` with v0.16.0), not the pin alone; no switch moves, and `ENGINE-PIN.md`
   says what happens to stored scans. A problem with keywords alone needs only `KEYWORDS_ENABLED=false`.
-- One step further back, from v0.16.0 (`13914de7`): release the image before that one (backend `0e483df3` with v0.15.0), not the pin alone (`ENGINE-PIN.md`), with
+- Two steps further back, from v0.16.0 (`13914de7`): release the image before that one (backend `0e483df3` with v0.15.0), not the pin alone (`ENGINE-PIN.md`), with
   `KEYWORDS_ENABLED=false` once keyword sets are stored, which hides the Keywords screen but does not bring the old competitor search back on that image (H09); the category packs and their lock stay. A later PR that moves the pin also updates the three asserts in
-  `test_gcp_deploy.py` that name `e00c871e`, and the pinned-tag assert in `test_tag_handover.py`.
+  `test_gcp_deploy.py` that name `ff21bc2b`, and the pinned-tag assert in `test_tag_handover.py`.
 - Do not go below v0.14.1. For the record: before v0.15.0 is v0.14.1 (`91d5199f`), then v0.14.0 (`86224388`), alone, then v0.13.0 (`772c1773`), alone. After that it is v0.11.0 (`d63f8388`), only together with `CREATION_GATE_MODE=off` and
   `KEYWORDS_ENABLED=false` in the same change. That PR also updates the assert that holds the creation gate mode,
   and takes `KEYWORDS_ENABLED` out of `V2_PROD_WEEK2`.
@@ -535,7 +536,7 @@ contract the engine needs. A person checks that it is in the prod sha (S9 step 1
 `test_v2_engine_pin_check_allows_the_documented_v0_10_rollback`.
 
 **Rollback step.** Engine only: move `PIPELINE_REF` to the "Rollback:" sha in the pin's comment
-(S3, S6 step 2). From v0.16.1, and from v0.16.0, do not move the pin alone: release the image before it. Do not go below v0.14.1; the older steps are kept for the record. From v0.15.0 that is v0.14.1, alone; from v0.14.1 it is v0.14.0, alone; from v0.14.0 it is v0.13.0, alone; from v0.13.0 it is v0.11.0, only with `CREATION_GATE_MODE=off` and
+(S3, S6 step 2). From v0.16.2 that is v0.16.1, alone. From v0.16.1, and from v0.16.0, do not move the pin alone: release the image before it. Do not go below v0.14.1; the older steps are kept for the record. From v0.15.0 that is v0.14.1, alone; from v0.14.1 it is v0.14.0, alone; from v0.14.0 it is v0.13.0, alone; from v0.13.0 it is v0.11.0, only with `CREATION_GATE_MODE=off` and
 `KEYWORDS_ENABLED=false` in the same change; from v0.11.0 it is v0.10.0, only with `LISTING_HEALTH_FIXES_ENABLED=false`. An older engine on a newer backend is the safe direction while the contract only
 adds optional fields, as `keywords` is. Never pin an engine newer than the backend's contract. A
 code rollback to an image built before #264: set `LISTING_HEALTH_FIXES_ENABLED=false` in the same
@@ -674,7 +675,7 @@ brand, by a scan whose engine sends a keyword part.
   sent keywords for but could not rate (`insufficient_data`) never replaces an earlier set. Neither makes the read say
   `scanned_without_keywords`; the job's result says `thin`. A repeat of the same input copies it at no
   cost, and a later read that has the copy is a new scan.
-- **Scans that never give a set.** The engine (v0.16.0 and v0.16.1) sends no keyword part when the listing is filed under
+- **Scans that never give a set.** The engine (v0.16.0 to v0.16.2) sends no keyword part when the listing is filed under
   the wrong category (check A06 fails), when its category has no released pack, or when its keyword
   step fails inside the engine. The scan succeeds and the keyword read says
   `scanned_without_keywords: true`. When the category has a pack, the new scan logs one line,
@@ -687,9 +688,9 @@ brand, by a scan whose engine sends a keyword part.
   to remove some search terms on the listing first. The keyword read gives the bytes used and the limit
   (`search_terms_space`), and the refusal's `error_report` has an item `BYTE_BUDGET_EXCEEDED`, which no
   other refusal has.
-- **Today.** `KEYWORDS_ENABLED` is `true` in prod for every brand, and the pinned engine v0.16.1 sends
+- **Today.** `KEYWORDS_ENABLED` is `true` in prod for every brand, and the pinned engine v0.16.2 sends
   the keyword part. The count below should be 0 just before the flip. After it, it grows with the
-  scans of Kuinn listings, and every row should read `health-0.16.0`, or `health-0.16.1` once that
+  scans of Kuinn listings, and every row should read `health-0.16.0` or later, `health-0.16.2` once that
   pin is live. A stored set logs no line, so
   the logs alone never show that sets are written: use the two checks below.
 
@@ -705,7 +706,7 @@ Then the backend.
    approval, or the terms are refused because the field is full (above): note which. Approve and
    publish nothing.
 2. *The count.* `deploy.sh prod ops v2-reads` prints "keyword sets by engine", every brand summed:
-   the pinned engine (`health-0.16.1` once that pin is live) and a number above 0 after step 1. An image from before this line was added does not
+   the pinned engine (`health-0.16.2` once that pin is live) and a number above 0 after step 1. An image from before this line was added does not
    print it. By hand:
    `SELECT engine_version, count(*) FROM listing_keyword_sets GROUP BY 1;` (no tenant column).
 
