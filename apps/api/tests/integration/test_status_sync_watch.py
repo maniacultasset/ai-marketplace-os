@@ -124,8 +124,17 @@ async def test_a_refused_listing_that_is_good_again_closes_its_alert(
     SnapshotReads(pub, monkeypatch)
     made = await live(api, pub)
     sku = _sku(pub, made.listing_id)
-    pub.fake.read_states[sku] = state
-    await _sync(pub, made.listing_id)
+    if state == "rejected":  # as such a listing was stored before its reads went on by themselves
+        with pub.conn.transaction():
+            pub.conn.execute("SET LOCAL session_replication_role = replica")
+            pub.conn.execute(
+                "UPDATE listings SET status = 'failed', status_reason = 'marketplace_rejected', "
+                "marketplace_state = 'rejected', next_sync_at = NULL WHERE id = %s",
+                [made.listing_id],
+            )
+    else:
+        pub.fake.read_states[sku] = state
+        await _sync(pub, made.listing_id)
     row = pub.listing(made.listing_id)
     assert row["status"] in ("failed", "blocked") and row["next_sync_at"] is None
     alert = f.listing_issue(
