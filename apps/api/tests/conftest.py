@@ -66,7 +66,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """`API_TEST_SHARD=1|2` keeps only that CI shard's test files (tests/support/shard.py); a
+    """`API_TEST_SHARD=1|2|3` keeps only that CI shard's test files (tests/support/shard.py); a
     mutmut child runs its tests cheapest file first."""
     import os
 
