@@ -75,7 +75,7 @@ make e2e
 
 ### The required checks
 
-Every pull request must pass eleven checks; each is a make target with the check's name. These run
+Every pull request must pass twelve checks; each is a make target with the check's name. These run
 locally:
 
 ```sh
@@ -85,6 +85,7 @@ make lint-imports
 make test-db
 make api-tests
 make api-tests-integration
+make api-tests-integration-2
 make tenant-isolation
 make contracts
 make schemas-drift  # skip: installs the pinned TypeScript toolchain from the npm registry; CI runs it on every PR

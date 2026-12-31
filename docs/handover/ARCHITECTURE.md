@@ -201,7 +201,7 @@ How to read it:
 | Sentry | **Built** | Starts when `SENTRY_DSN` is set; required outside local. |
 | OpenTelemetry export | **Planned** | Spans are created for requests, jobs, DB calls and adapter calls; no exporter is installed yet (`app/core/observability.py`). |
 | Ingress and TLS | **Planned** | Prod: global external Application Load Balancer for `api.<DOMAIN>`. Staging: a Firebase Hosting rewrite. |
-| CI/CD | CI **built**, deploy **planned** | 11 required checks on every pull request (section 9). Deploy workflows arrive with S4/S25. |
+| CI/CD | CI **built**, deploy **planned** | 12 required checks on every pull request (section 9). Deploy workflows arrive with S4/S25. |
 
 Connection budget (ADR-0001): API 3 instances x (pool 5 + overflow 5) = 30, worker 2 instances (the
 planned maximum) x (app pool 10 + queue pool 5) = 30, migration job 5, proxy and admin 10, reserve
@@ -731,7 +731,7 @@ in `X-Forwarded-For`, never the left-most (caller-controlled) entry.
 
 `apps/api/tests/security` holds one suite per OWASP API Security risk (API1 to API10), plus prompt
 injection, "secrets never logged" and "every route is covered" checks. They run inside the
-`api-tests` and `api-tests-integration` CI checks.
+`api-tests`, `api-tests-integration` and `api-tests-integration-2` CI checks.
 
 Source: `apps/api/app/core/security.py`, `apps/api/app/services/auth.py`,
 `apps/api/app/core/rbac.py`, `apps/api/app/services/maker_checker.py`,
@@ -861,12 +861,12 @@ Source: `apps/api/app/core/config.py`, `docs/canon/ENV.md`.
 
 ## 9. Quality gates
 
-Every pull request must pass **11 required checks** before it can merge. Heavier checks run
+Every pull request must pass **12 required checks** before it can merge. Heavier checks run
 locally before a release and nightly on `main`.
 
 ```mermaid
 flowchart LR
-  pr["Pull request"] --> checks["11 required checks"]
+  pr["Pull request"] --> checks["12 required checks"]
   checks --> merge["Merge to main"]
   merge --> nightly["Nightly legs on main"]
   merge --> release["Release checks before a tag, run locally"]
@@ -881,7 +881,8 @@ required checks, and a release also needs the local release checks.
 | `api-lint` | every PR | ruff, black, the 8 repo rules, pip-audit of the lock file |
 | `api-typecheck` | every PR | mypy over the app |
 | `api-tests` | every PR | Shard 1: migration round trip (upgrade, check, downgrade), unit, meta and package suites, part of the database suites, Rules Engine branch coverage gate |
-| `api-tests-integration` | every PR | Shard 2: the rest of the database and HTTP integration suites (both shards include the OWASP suites' share) |
+| `api-tests-integration` | every PR | Shard 2: a share of the database and HTTP integration suites (every shard has a share of the OWASP suites) |
+| `api-tests-integration-2` | every PR | Shard 3: the rest of the database and HTTP integration suites |
 | `tenant-isolation` | every PR | The isolation suite as `app_rw` on its own database |
 | `lint-imports` | every PR | The 21 import contracts and repo rules R5 to R8 |
 | `bootstrap` | every PR | A clean `.env.example` plus `make bootstrap` works from nothing |

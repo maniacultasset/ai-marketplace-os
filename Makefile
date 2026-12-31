@@ -166,14 +166,16 @@ ALEMBIC := uv run --frozen alembic -c apps/api/alembic.ini
 MIGRATE_ENV = APP_ENV=local DATABASE_URL=$(TEST_DATABASE_URL) ALEMBIC_DATABASE_URL=$(TEST_DATABASE_URL) JWT_SECRET=$(CI_JWT_SECRET)
 
 # api-tests keeps `not tenant_isolation`: that suite needs app_rw on a migrated mos_iso (S9 D8).
-# S26 (KNOWN-ISSUES §E): the suite runs as two required jobs over disjoint shards
+# S26 (KNOWN-ISSUES §E): the suite runs as three required jobs over disjoint shards
 # (tests/support/shard.py): `api-tests` is shard 1 (the migration round trip, the unit, meta and
 # package suites, a share of the database suites and the rules-engine branch gate) and
-# `api-tests-integration` is shard 2 (the rest of the database suites). Each enforces
-# COV_FAIL_UNDER on its own shard. `make api-tests api-tests-integration` is the full local run;
+# `api-tests-integration` and `api-tests-integration-2` are shards 2 and 3 (the rest of the
+# database suites). Each enforces COV_FAIL_UNDER on its own shard. `make api-tests
+# api-tests-integration api-tests-integration-2` is the full local run;
 # `make api-tests API_TESTS_SHARD=` (empty) runs every test in one pass (scripts/ci/prove_gates.sh).
 API_TESTS_SHARD ?= 1
 API_TESTS_INTEGRATION_SHARD ?= 2
+API_TESTS_INTEGRATION_2_SHARD ?= 3
 API_TEST_MARKERS := not tenant_isolation and not cloudsql_mimic and not drill
 API_TEST_PYTEST = APP_ENV=local DATABASE_URL=$(TEST_DATABASE_URL) JWT_SECRET=$(CI_JWT_SECRET) S3_ENDPOINT_URL=$(TEST_S3_ENDPOINT_URL) \
 	  uv run --frozen pytest -q -m "$(API_TEST_MARKERS)" \
@@ -206,6 +208,14 @@ api-tests-integration:
 	$(MIGRATE_ENV) $(ALEMBIC) upgrade head
 	$(MIGRATE_ENV) uv run --frozen python -m app.cli dictionary sync
 	API_TEST_SHARD=$(API_TESTS_INTEGRATION_SHARD) $(API_TEST_PYTEST)
+
+# The third api-tests shard: the same start, then shard 3.
+.PHONY: api-tests-integration-2
+api-tests-integration-2:
+	$(PG_PORT_GUARD)
+	$(MIGRATE_ENV) $(ALEMBIC) upgrade head
+	$(MIGRATE_ENV) uv run --frozen python -m app.cli dictionary sync
+	API_TEST_SHARD=$(API_TESTS_INTEGRATION_2_SHARD) $(API_TEST_PYTEST)
 
 # The mutation run over the core modules (ADR-0010 §2; S14a T16; S26 T23, PLAN D9): mutmut over
 # `[tool.mutmut]` in apps/api/pyproject.toml with the test env, then the per-module report (>= 80%
