@@ -527,9 +527,10 @@ async def test_a_pair_that_does_not_fit_stops_until_one_side_moves(
     assert _amounts(amz, sku) == then
 
 
+@pytest.mark.parametrize("too_early", [False, True], ids=["in order", "published too early"])
 @pytest.mark.parametrize("half", ["price", "mrp"])
 async def test_the_step_in_kuinn_after_a_pair_that_does_not_fit(
-    api: httpx.AsyncClient, amz: AmzWorld, line: Line, half: str
+    api: httpx.AsyncClient, amz: AmzWorld, line: Line, half: str, too_early: bool
 ) -> None:
     """The other way the sentence names, done in its order: the value, the text, the approval."""
     made, sku = await _on_sale(api, amz)
@@ -551,13 +552,13 @@ async def test_the_step_in_kuinn_after_a_pair_that_does_not_fit(
         "publish." in words
     )
 
-    # the value alone is not enough: the approval was for the old one
     same = await _correct(api, amz, stopped, **fix)
     assert same.version_id == stopped.version_id
-    again = await publish_one(api, amz.pub, same)
-    await _run(again["job_id"])
-    assert amz.pub.job(again["job_id"])["error_code"] == "FACTS_CHANGED_SINCE_APPROVAL"
-    assert (await _approve(api, amz, same))["http_status"] == 409
+    if too_early:  # the value alone is not enough: the approval was for the old one
+        again = await publish_one(api, amz.pub, same)
+        await _run(again["job_id"])
+        assert amz.pub.job(again["job_id"])["error_code"] == "FACTS_CHANGED_SINCE_APPROVAL"
+        assert (await _approve(api, amz, same))["http_status"] == 409
 
     text = amz.pub.scalar(
         "SELECT content_json->'content'->>'title' FROM listing_versions WHERE id = %s",
