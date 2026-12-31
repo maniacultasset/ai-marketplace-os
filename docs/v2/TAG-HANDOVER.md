@@ -35,7 +35,8 @@ A meta test (`apps/api/tests/meta/test_tag_handover.py`) keeps the pipeline shas
 | `v0.14.1` | `91d5199fb77382fb4668c433a1dcfbd6f30f0e30` | Not tagged. The merge commit of mkos-pipeline #43. The engine rollback pin, with no other switch | Yash | his word |
 | `v0.15.0` | `0d1143150613898b5e02dd1764bc79bd8b9be6f3` | Not tagged. The merge commit of mkos-pipeline #44. The engine before the prod one: roll back by image, not by this pin alone | Yash | his word |
 | `v0.16.0` | `13914de710337bfe8daeb441ed4483be2da34d76` | Not tagged. The merge commit of mkos-pipeline #45. The engine before the pinned one: roll back by image, not by this pin alone | Yash | his word |
-| `v0.16.1` | `e00c871e57618cb1b71fe10d7ef9aab5c3851ea9` | Not tagged. The release commit of mkos-pipeline #48, on its `main` once #48 is merged with a merge commit. `PIPELINE_REF` in `prod.env` | Yash | his word |
+| `v0.16.1` | `e00c871e57618cb1b71fe10d7ef9aab5c3851ea9` | Not tagged. The release commit of mkos-pipeline #48, on its `main` through the merge commit. The engine rollback pin, with no other switch | Yash | his word |
+| `v0.16.2` | `ff21bc2bfa8a91c2a64bc063cd8dbdf20addb213` | Not tagged. The release commit of mkos-pipeline #54, on its `main` once #54 is merged with a merge commit. `PIPELINE_REF` in `prod.env` | Yash | his word |
 
 Check after a push: `git ls-remote --tags <pipeline remote>` lists every tag at these shas.
 
