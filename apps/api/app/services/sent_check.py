@@ -101,6 +101,8 @@ FULL: Final = frozenset({"create", "update"})
 TAKEN: Final = frozenset({"accepted", "live", "superseded"})
 PARTLY: Final = "partially_accepted"
 MOVING: Final = frozenset({"processing", "pending_review"})
+HALVES: Final = frozenset({"price", "mrp"})
+"""The names of the two halves of an offer an update can leave out apart."""
 SENDS_MAX: Final = 20
 """The most sends one comparison is added up from (a listing that is only ever patched)."""
 READS_AT_ONCE: Final = 8
@@ -185,12 +187,46 @@ def _part(value: Any, name: str, kind: type) -> Any:
     return held if isinstance(held, kind) else kind()
 
 
+def _forget(item: dict[str, Any], name: Any) -> None:
+    for part in ("attributes", "paths", "since"):
+        item[part].pop(name, None)
+    item["images"] = [n for n in item["images"] if n != name]
+    if "unknown" in item:
+        item["unknown"] = [n for n in item["unknown"] if n != name]
+
+
+def _hand_on(item: dict[str, Any], name: str, entry: Any) -> None:
+    """What one update left out: the value taken before it, or that it is not known."""
+    if name in HALVES:
+        item["held"] = {**item.get("held", {}), name: entry}
+        return
+    _forget(item, name)
+    value = entry.get("value") if isinstance(entry, dict) else None
+    item["paths"][name] = _part(entry, "paths", list)
+    if value is None:
+        item["unknown"] = [*item.get("unknown", ()), name]
+        return
+    if isinstance(value, str):  # a photo, by the tag of its picture
+        item["images"] = sorted({*item["images"], name})
+    else:
+        item["attributes"][name] = value
+    item["since"][name] = _when(entry.get("since"))
+
+
+def _when(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
 def added_up(
     last: LastSend, records: Mapping[str, Items | None], refused: Refused
 ) -> tuple[str, Items]:
     """`(state, items)`: the sends of `last` one over the other, by SKU and attribute. `since`
     holds when each part was last sent (T66). An item sent `whole` beside changes starts over: it
-    was not on the marketplace before."""
+    was not on the marketplace before. What an update left out (`left_out`) is still what Kuinn
+    sent, since the day it was sent; what it gave up (`dropped`) no longer is."""
     if any(s.payload_key not in records for s in last.used):
         return NOT_AVAILABLE, {}
     used = list(last.used)
@@ -200,10 +236,13 @@ def added_up(
     items: Items = {}
     for send in used[gap + 1 :]:
         for sku, one in (records[send.payload_key] or {}).items():
-            if send.outcome == PARTLY and (send.id, sku) not in refused:
-                continue  # no word on this SKU: what it holds is not known
+            left = _part(one, "left_out", dict)
+            # no word on this SKU: what it holds is not known, but for what was left out of it
+            silent = send.outcome == PARTLY and (send.id, sku) not in refused
+            if silent and not left:
+                continue
             out = refused.get((send.id, sku), frozenset())
-            paths = _part(one, "paths", dict)
+            paths = {} if silent else _part(one, "paths", dict)
 
             def kept(name: str, out: frozenset[str] = out, paths: Any = paths) -> bool:
                 return not out.intersection(paths.get(name) or ())
@@ -216,13 +255,21 @@ def added_up(
                 {"product_type": None, "attributes": {}, "images": [], "paths": {}, "since": {}},
             )
             mine["product_type"] = one.get("product_type") if isinstance(one, dict) else None
-            taken = {n: v for n, v in _part(one, "attributes", dict).items() if kept(n)}
+            attributes = {} if silent else _part(one, "attributes", dict)
+            taken = {n: v for n, v in attributes.items() if kept(n)}
+            slots = [] if silent else _part(one, "images", list)
+            slots = [n for n in slots if isinstance(n, str) and kept(n)]
+            for name in (*_part(one, "dropped", list), *taken, *slots):
+                _forget(mine, name)
+            if any(set(PRICE_PATHS).intersection(paths.get(n) or ()) for n in taken):
+                mine.pop("held", None)
             mine["attributes"] |= taken
-            slots = [n for n in _part(one, "images", list) if isinstance(n, str) and kept(n)]
             mine["images"] = sorted({*mine["images"], *slots})
             mine["paths"] |= paths
-            names = [*taken, *slots, *(["product_type"] if full else [])]
-            mine["since"] |= dict.fromkeys(names, send.responded_at)
+            sent = [*taken, *slots, *(["product_type"] if full and attributes else [])]
+            mine["since"] |= dict.fromkeys(sent, send.responded_at)
+            for name, entry in left.items():
+                _hand_on(mine, name, entry)
     return (COMPARED if items else NOT_RECORDED), items
 
 
@@ -378,6 +425,14 @@ def _shown(fields: Sequence[SentField]) -> tuple[list[SentField], bool]:
     return [fields[n] for n in sorted(first[:CHANGES_MAX])], True
 
 
+def _sent_at(item: Mapping[str, Any], one: SentField, last: datetime | None) -> datetime | None:
+    """When the value was sent: a later update can have left it out."""
+    half = _part(item, "held", dict).get(one.path)
+    if isinstance(half, dict):
+        return _when(half.get("since")) or last
+    return _part(item, "since", dict).get(one.path.removeprefix(ATTRIBUTE_PREFIX)) or last
+
+
 def _sides(
     one: SentField, sent_at: datetime | None, read_at: datetime | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -405,7 +460,7 @@ async def sent_view(principal: Principal, listing_id: uuid.UUID) -> dict[str, An
         kept, cut = _shown(fields)
         rows = []
         for one in kept:
-            ours, theirs = _sides(one, sent_at, read_at)
+            ours, theirs = _sides(one, _sent_at(sent[sku], one, sent_at), read_at)
             rows.append(
                 {
                     "field": one.field,

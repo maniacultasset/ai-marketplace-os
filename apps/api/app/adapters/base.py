@@ -286,6 +286,18 @@ class AdapterRepair:
 
 
 @dataclass(frozen=True)
+class Held:
+    """What a change of one item leaves as the marketplace has it (`amazon.held`)."""
+
+    names: frozenset[str] = frozenset()
+    """The marketplace's attributes that are not in the request."""
+    paths: frozenset[str] = frozenset()
+    """The field paths the request says nothing about: no row and no closed issue for them."""
+    beside: Mapping[str, Decimal] = field(default_factory=lambda: _EMPTY)
+    """Price path -> the marketplace's own amount, which goes beside the one that changed."""
+
+
+@dataclass(frozen=True)
 class AdapterListing:
     listing_id: UUID
     seller_sku: str
@@ -319,6 +331,8 @@ class AdapterListing:
     """Prod feedback 18 Nov: the category's current template when the version pinned an older
     one, read only to place a marketplace issue on an attribute the pinned template does not map
     (so the seller can answer it); never used to build a payload."""
+    held: Mapping[str, Held] = field(default_factory=lambda: _EMPTY)
+    """Seller SKU -> what a change of it leaves out; empty for every other send."""
 
     def __post_init__(self) -> None:
         attempt = self.attempt
@@ -1101,6 +1115,9 @@ class MarketplaceAdapter(ABC):
     """`update_listing` of a `whole_item` makes an item the marketplace never had."""
     one_by_one: ClassVar[bool] = False
     """A family goes out one item per call, and `send_family` keeps a record of each item."""
+    keeps_outside: ClassVar[bool] = False
+    """An update is judged against a fresh read first, and carries only what changed in Kuinn
+    (`amazon.held`)."""
 
     @abstractmethod
     async def get_listing(

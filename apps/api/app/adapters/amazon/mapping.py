@@ -76,7 +76,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -102,6 +102,7 @@ from app.adapters.base import (
     AdapterListing,
     AdapterPreview,
     AdapterTemplate,
+    Held,
     PreviewItem,
     ProductTypeSchema,
     SellerFacts,
@@ -371,6 +372,17 @@ def _offer(
         c.OFFER_ATTRIBUTE: [offer],
         c.CONDITION_ATTRIBUTE: [{"value": c.CONDITION_NEW, "marketplace_id": marketplace_id}],
     }, []
+
+
+def _beside(
+    listing: AdapterListing, unit: AdapterItem, facts: SellerFacts | None
+) -> SellerFacts | None:
+    """`facts` with the marketplace's own amount for the half of the price that did not change."""
+    held = listing.held.get(unit.seller_sku)
+    if facts is None or held is None or not held.beside:
+        return facts
+    amounts = {path.removeprefix("facts."): amount for path, amount in held.beside.items()}
+    return replace(facts, **amounts)  # type: ignore[arg-type]
 
 
 def _identifier(
@@ -837,7 +849,7 @@ def item_payload(
             _entry(_child_title(listing, unit, mapped), marketplace_id)
         ]
     if unit.item_role != "parent":
-        offer, offer_errors = _offer(unit, facts, marketplace_id)
+        offer, offer_errors = _offer(unit, _beside(listing, unit, facts), marketplace_id)
         errors += offer_errors
         if offer is not None:
             attributes.update(offer)
@@ -966,6 +978,9 @@ def asked_paths(one: MappedItem, paths: Sequence[str]) -> Sequence[str]:
     return one.paths if whole_item(one.unit.seller_sku, paths) else paths
 
 
+_NOTHING_HELD: Final = Held()
+
+
 @dataclass(frozen=True)
 class PatchChoice:
     """What a PATCH of some field paths sends for one item."""
@@ -975,6 +990,8 @@ class PatchChoice:
     blocked: dict[str, ErrorItem]
     names: list[str]
     """The attributes it replaces, sorted."""
+    left: frozenset[str] = frozenset()
+    """The paths it says nothing about (`AdapterListing.held`)."""
 
 
 def patch_choice(
@@ -985,9 +1002,12 @@ def patch_choice(
     paths: Sequence[str],
 ) -> PatchChoice:
     """The one rule of which attributes a PATCH of `paths` carries: the adapter sends them, and the
-    record of what was sent (`sent.sent_record`) names the same ones."""
+    record of what was sent (`sent.sent_record`) names the same ones. What is held for the item
+    leaves it last, so no path that shares an attribute brings it back."""
     own = item_index(index, one)
+    held = listing.held.get(one.unit.seller_sku, _NOTHING_HELD)
     scope = expand_paths(asked_paths(one, paths), own, one.paths)
+    scope = [p for p in scope if p not in held.paths]
     blocked = {e.field: e for e in errors if e.field in scope}
     attributes = one.payload["attributes"]
     # SI11 (T10): a repaired attribute rides with its field path; a dropped one (`drop_locked`)
@@ -1003,7 +1023,8 @@ def patch_choice(
         for name, feeds in own.items()
         if name in attributes and any(p in scope and p not in blocked for p in feeds)
     }
-    return PatchChoice(scope, blocked, sorted(names | (repaired & set(attributes))))
+    names = (names | (repaired & set(attributes))) - held.names
+    return PatchChoice(scope, blocked, sorted(names), held.paths)
 
 
 def reverse_index(template: CategoryTemplate | None) -> Mapping[str, tuple[str, ...]]:

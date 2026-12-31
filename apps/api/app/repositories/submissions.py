@@ -68,6 +68,18 @@ class SendRow:
     outcome: str
     payload_key: str
     responded_at: datetime | None
+    resolved_at: datetime | None = None
+    error_code: str | None = None
+
+    @property
+    def refused_later(self) -> bool:
+        """The marketplace took it at first, and a later read closed it as refused."""
+        return (
+            self.outcome in ("rejected", "error")
+            and self.responded_at is not None
+            and self.resolved_at is not None
+            and self.resolved_at > self.responded_at
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,12 +227,23 @@ class ListingSubmissionRepository(TenantScopedRepository[ListingSubmission]):
                 t.outcome,
                 t.payload_storage_key,
                 t.responded_at,
+                t.resolved_at,
+                t.error_code,
             )
         )
         out: dict[uuid.UUID, builtins.list[SendRow]] = {}
         for row in (await self.db.execute(stmt)).all():
             out.setdefault(row[1], []).append(SendRow(*row))
         return out
+
+    async def error_reports(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
+        """The error report of each send that has one, in one query."""
+        wanted = sorted(set(ids))
+        if not wanted:
+            return {}
+        t = ListingSubmission
+        stmt = self._select().where(t.id.in_(wanted)).with_only_columns(t.id, t.error_report_json)
+        return {row[0]: row[1] for row in (await self.db.execute(stmt)).all() if row[1]}
 
     async def facts_digests(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, bytes]:
         """V2 week 2 T66: the facts digest each send was approved with, in one query."""

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 import httpx
@@ -650,10 +651,15 @@ def _writes(amz: AmzWorld, after: int) -> list[tuple[str, str, dict[str, Any]]]:
 
 
 async def _joins(
-    api: httpx.AsyncClient, amz: AmzWorld, fixed: Made, refused: str, writes: int
+    api: httpx.AsyncClient,
+    amz: AmzWorld,
+    fixed: Made,
+    refused: str,
+    writes: int,
+    changed: Collection[str] = (),
 ) -> dict[str, Any]:
-    """The corrected version is approved and sent: the refused size as a new item, every other
-    item as a change. What the new item carries."""
+    """The corrected version is approved and sent: the refused size as a new item, and of the other
+    ones only `changed`, as a change. What the new item carries."""
     assert await _state(api, amz, fixed) == {"kind": "approve", "can_approve": True}
     assert (await _approve(api, amz, fixed))["http_status"] == 200
     assert amz.writes() == writes  # nothing goes out by itself
@@ -667,8 +673,7 @@ async def _joins(
             "SELECT seller_sku FROM listing_items WHERE listing_id = %s", [fixed.listing_id]
         )
     }  # fmt: skip
-    changed = [sku for how, sku, _ in sent if how == "PATCH"]
-    assert sorted(changed) == sorted(items - {refused})
+    assert sorted(sku for how, sku, _ in sent if how == "PATCH") == sorted(changed)
     assert {key[1] for key in amz.state.spapi_items} >= items
     assert not any(BARCODE[0] in values for how, _, values in sent if how == "PATCH")
     return next(values for how, _, values in sent if how == "PUT")
@@ -683,7 +688,9 @@ async def test_a_corrected_size_joins_its_family(
     product = kids[refused] if level == "size" else None
     fixed = await _correct(api, amz, made, product=product, selling_price="450.00")
     assert fixed.version_id != made.version_id
-    await _joins(api, amz, fixed, refused, writes)
+    # a new price of the style is one of every size; the others have what they had
+    changed = [] if level == "size" else [size for size in kids if size != refused]
+    await _joins(api, amz, fixed, refused, writes, changed)
     assert _open_errors(amz, made) == []
 
 

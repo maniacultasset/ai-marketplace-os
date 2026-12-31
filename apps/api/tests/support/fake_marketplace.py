@@ -79,7 +79,9 @@ confirmed at DW1): `PUT|PATCH|GET /listings/2021-08-01/items/{sellerId}/{sku}?ma
   a buyer, beside the seller's own attributes (none set: neither key, as today). `/__control
   spapi_edit {sku: {attribute: text|null}}` changes a stored item once, as a change made outside
   Kuinn: the text of that attribute is another one (null: the attribute is gone) until the next
-  write of it. An item that is not stored stays unknown. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
+  write of it. An item that is not stored stays unknown. `/__control spapi_price {sku: {our_price,
+  mrp}}` changes the stored offer once in the same way: the named amounts are other ones until the
+  next write of the offer. `/__control spapi_enforcement {sku: {action, exemption}}` (sticky) adds an issue with
   `enforcements: {actions: [{action}], exemption: {status}}` (no `exemption`: the key is left out).
   `expiry_date` beside it adds `expiryDate`. AMAZON: the three statuses, and a date that is not
   required (getListingsItem reference, `IssueExemption`). GUESS: the status Amazon shows once that
@@ -217,6 +219,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import copy
 import gzip
 import hashlib
 import json
@@ -754,6 +757,9 @@ def _spapi_control(state: FakeState, body: dict[str, Any]) -> None:
     edits = body.get("spapi_edit")
     if isinstance(edits, dict):
         _edit_items(state, edits)
+    prices = body.get("spapi_price")
+    if isinstance(prices, dict):
+        _edit_offers(state, prices)
     enforcements = body.get("spapi_enforcement")
     if isinstance(enforcements, dict):
         state.spapi_enforcement.update(
@@ -794,6 +800,22 @@ def _edit_items(state: FakeState, edits: dict[str, Any]) -> None:
                 continue
             entry: dict[str, Any] = next(iter(item["attributes"].get(name) or []), {})
             item["attributes"][name] = [{**entry, "value": str(text)}]
+
+
+def _edit_offers(state: FakeState, prices: dict[str, Any]) -> None:
+    """Change the stored offer of items as someone else would: only the named amounts."""
+    keys = {"our_price": "our_price", "mrp": "maximum_retail_price"}
+    for (_, sku), item in state.spapi_items.items():
+        named = prices.get(sku)
+        if not isinstance(named, dict):
+            continue
+        offer: dict[str, Any] = copy.deepcopy(
+            next(iter(item["attributes"].get("purchasable_offer") or []), {})
+        )
+        for name, key in keys.items():
+            if name in named:
+                offer[key] = [{"schedule": [{"value_with_tax": float(named[name])}]}]
+        item["attributes"]["purchasable_offer"] = [offer]
 
 
 def reset_prefix(state: FakeState, prefix: str) -> int:

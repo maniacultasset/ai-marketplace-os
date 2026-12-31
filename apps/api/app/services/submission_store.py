@@ -17,11 +17,15 @@
   when there are none: with no answer to the send, an item found later is Kuinn's only then.
   `steps` and `whole` are there only for a family sent one item at a time (`adapters.family`):
   the send keeps a mark and the answer of each item, and `whole` names the items that go whole.
+  `left_out` and `dropped` are there only for an update that was judged against what the
+  marketplace last took (`amazon.held`): what it left out, with the value that was taken and when,
+  and what the version no longer has. `sent` stays exactly the request.
 - `write_snapshot` / `write_raw`: one object each under the tenant prefix of the submissions
   bucket, `<tenant_id>/submissions/<submission_id>/{payload.json,raw.jsonl}`. The raw file is one
   JSON line per marketplace answer `{seller_sku, operation, body}` in call order; its sha256 is
   `raw_response_sha256`.
-- `read_sent`, `read_not_there`, `read_family`: these parts of a stored snapshot.
+- `read_sent`, `read_not_there`, `read_family`, `read_judged`: these parts of a stored snapshot;
+  `read_body`: all of it.
 - `BufferedSink`: the adapter's `RawResponseSink`, buffering in memory until the call returns.
 """
 
@@ -106,6 +110,8 @@ def snapshot_bytes(
     sent: Mapping[str, Any] | None = None,
     not_there: Collection[str] = (),
     whole: Collection[str] | None = None,
+    left_out: Mapping[str, Any] | None = None,
+    dropped: Mapping[str, Any] | None = None,
 ) -> bytes:
     listing = item.listing.model_dump(mode="json")
     body: dict[str, Any] = {
@@ -155,6 +161,10 @@ def snapshot_bytes(
         body["not_there"] = sorted(not_there)
     if whole is not None:  # left out for every other send, so its sha256 and its key stay
         body["steps"], body["whole"] = STEPS, sorted(whole)
+    if left_out is not None:  # an update that was judged: there even when it left nothing out
+        body["left_out"] = left_out
+        if dropped:
+            body["dropped"] = dropped
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
@@ -166,16 +176,13 @@ async def write_snapshot(
     return key, hashlib.sha256(data).digest()
 
 
-async def _read_body(storage: ObjectStorage, key: str) -> dict[str, Any]:
+async def read_body(storage: ObjectStorage, key: str) -> dict[str, Any]:
+    """The snapshot at `key`; empty when it is gone or cannot be read. A store that is down raises."""
     try:
         body = json.loads(await storage.get(submissions_bucket(), key, max_bytes=SNAPSHOT_READ_MAX))
     except (StorageNotFound, StorageObjectTooLarge, ValueError):
         return {}
     return body if isinstance(body, dict) else {}
-
-
-async def _read_part(storage: ObjectStorage, key: str, part: str) -> Any:
-    return (await _read_body(storage, key)).get(part)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,10 +204,14 @@ def _strings(value: Any) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _strings_of(value: Any) -> frozenset[str]:
+    return frozenset(s for s in (value if isinstance(value, list) else ()) if isinstance(s, str))
+
+
 async def read_family(storage: ObjectStorage, key: str) -> FamilyFile | None:
     """The plan of the family's send at `key`; None when it holds none (any other send, a purged
     or unreadable file). A store that is down raises."""
-    body = await _read_body(storage, key)
+    body = await read_body(storage, key)
     whole, paths, noted = body.get("whole"), body.get("field_paths"), body.get("not_there", [])
     if body.get("steps") != STEPS or not _strings(whole) or not _strings(noted):
         return None
@@ -218,16 +229,56 @@ async def read_family(storage: ObjectStorage, key: str) -> FamilyFile | None:
 async def read_not_there(storage: ObjectStorage, key: str) -> frozenset[str]:
     """The SKUs the send at `key` noted as not on the marketplace just before it; none when it
     holds no such note (an older send, a purged or unreadable file). A store that is down raises."""
-    noted = await _read_part(storage, key, "not_there")
-    return frozenset(s for s in (noted if isinstance(noted, list) else ()) if isinstance(s, str))
+    return _strings_of((await read_body(storage, key)).get("not_there"))
 
 
 async def read_sent(storage: ObjectStorage, key: str) -> dict[str, Any] | None:
     """T60: `{seller_sku: what was sent}` of the snapshot at `key`; None when it holds no such
-    record (an older send, a purged or unreadable file). A store that is down raises."""
-    sent = await _read_part(storage, key, "sent")
+    record (an older send, a purged or unreadable file). A store that is down raises. What an
+    update left out or gave up is told beside it (`left_out`, `dropped`), also for an item it sent
+    nothing of."""
+    body = await read_body(storage, key)
+    sent = body.get("sent")
     items = sent.get("items") if isinstance(sent, dict) else None
-    return items if isinstance(items, dict) else None
+    if not isinstance(items, dict):
+        return None
+    out = dict(items)
+    for part, kind in (("left_out", dict), ("dropped", list)):
+        noted = body.get(part)
+        for sku, one in (noted if isinstance(noted, dict) else {}).items():
+            mine = out.get(sku, {"product_type": body.get("product_type")})
+            if isinstance(one, kind) and isinstance(mine, dict):
+                out[sku] = {**mine, part: one}
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class JudgedFile:
+    """What an update that was judged carries, as its file keeps it."""
+
+    left_out: Mapping[str, Any]
+    sent: Mapping[str, Any]
+    paths: Mapping[str, tuple[str, ...]]
+    gone: frozenset[str]
+    """The changed items a read just before the send did not find."""
+
+
+async def read_judged(storage: ObjectStorage, key: str) -> JudgedFile | None:
+    """The plan of the judged update at `key`; None for any other send and for a file that is gone
+    or cannot be read. A store that is down raises."""
+    body = await read_body(storage, key)
+    left, sent, paths = body.get("left_out"), body.get("sent"), body.get("field_paths")
+    items = sent.get("items") if isinstance(sent, dict) else None
+    if not isinstance(left, dict) or not isinstance(items, dict):
+        return None
+    if not isinstance(paths, dict) or not paths:
+        return None
+    if not all(_strings(p) and p for p in paths.values()):
+        return None
+    noted, whole = (_strings_of(body.get(part)) for part in ("not_there", "whole"))
+    return JudgedFile(
+        left, items, {sku: tuple(p) for sku, p in paths.items()}, (noted & paths.keys()) - whole
+    )
 
 
 @dataclass

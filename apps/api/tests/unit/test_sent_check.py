@@ -132,6 +132,121 @@ def test_a_listing_kuinn_only_patched_has_the_patched_text() -> None:
     assert added_up(last, {**records, "key-3": None}, {})[0] == "not_recorded"
 
 
+# ---- what an update left out ----
+
+
+def _offer(price: float, mrp: float) -> list[Any]:
+    def step(amount: float) -> list[Any]:
+        return [{"schedule": [{"value_with_tax": amount}]}]
+
+    return [{"marketplace_id": HERE, "our_price": step(price), "maximum_retail_price": step(mrp)}]
+
+
+OFFER = {"purchasable_offer": ["facts.mrp", "facts.selling_price"]}
+SINCE = T0 - timedelta(days=9)
+
+
+def _left(value: Any = None, *paths: str) -> dict[str, Any]:
+    if value is None:
+        return {"unknown": True, "paths": list(paths)}
+    return {"value": value, "since": SINCE.isoformat(), "paths": list(paths)}
+
+
+def _rows(item: dict[str, Any], **attributes: Any) -> dict[str, tuple[Any, ...]]:
+    read = _read()
+    read.attributes = attributes
+    found = sent_check.judge("amazon", item, read, full=True)
+    return {f.field: (f.result, f.sent, f.amazon) for f in found}
+
+
+def test_a_left_out_price_is_still_what_kuinn_sent() -> None:
+    last = last_send([_send(1, "create", "live"), _send(2, "update", "live")])
+    title = {**_item(item_name="Kurta set"), "paths": {"item_name": ["content.title"]}}
+    left = {
+        "price": _left("499.0", "facts.selling_price"),
+        "mrp": _left("999.0", "facts.mrp"),
+        "material": _left([{"value": "Cotton", "marketplace_id": HERE}], "attributes.fabric_type"),
+        "main_product_image_locator": _left("image:1@a", "images[0]"),
+    }
+    # the size nothing went out for is known by what was left out of it alone
+    records = {
+        "key-2": {
+            SKU: {**title, "left_out": left},
+            "CHK-2": {"product_type": "KURTA", "left_out": left},
+        }
+    }
+    state, items = added_up(last, records, {})
+    assert state == "compared" and set(items) == {SKU, "CHK-2"}
+    one = items[SKU]
+    assert _values(items) == {"item_name": "Kurta set", "material": "Cotton"}
+    assert one["images"] == ["main_product_image_locator"]
+    assert one["paths"]["material"] == ["attributes.fabric_type"]
+    assert one["since"]["material"] == SINCE and one["since"]["item_name"] == last.at
+    for sku in items:
+        rows = _rows(items[sku], purchasable_offer=_offer(399, 999))
+        assert rows["facts.selling_price"] == ("different", ("499",), ("399",))
+        assert rows["facts.mrp"] == ("same", ("999",), ("999",))
+
+
+def test_the_half_that_went_as_amazon_had_it_is_not_told_as_sent() -> None:
+    last = last_send([_send(1, "update", "live")])
+    item = {**_item(), "attributes": {"purchasable_offer": _offer(449, 899)}, "paths": OFFER}
+    records = {"key-1": {SKU: {**item, "left_out": {"mrp": _left("999.0", "facts.mrp")}}}}
+    _state, items = added_up(last, records, {})
+    rows = _rows(items[SKU], purchasable_offer=_offer(449, 899))
+    assert rows["facts.selling_price"] == ("same", ("449",), ("449",))
+    assert rows["facts.mrp"] == ("different", ("999",), ("899",))
+
+
+def test_a_value_kuinn_has_no_record_of_is_told_as_not_known() -> None:
+    last = last_send([_send(1, "update", "live")])
+    left = {
+        "price": _left(None, "facts.selling_price"),
+        "mrp": _left(None, "facts.mrp"),
+        "material": _left(None, "attributes.fabric_type"),
+    }
+    _state, items = added_up(last, {"key-1": {SKU: {**_item(), "left_out": left}}}, {})
+    cotton = [{"value": "Cotton"}]
+    rows = _rows(items[SKU], purchasable_offer=_offer(399, 999), material=cotton)
+    assert rows["facts.selling_price"] == ("not_known", (), ("399",))
+    assert rows["attributes.material"] == ("not_known", (), ("Cotton",))
+    assert [f for f, row in rows.items() if row[0] == "only_on_amazon"] == []
+    # not there either: still no difference, as Kuinn cannot say that it sent one
+    assert _rows(items[SKU], item_name=cotton)["attributes.material"] == ("not_known", (), ())
+
+
+def test_a_later_send_ends_what_was_left_out_before_it() -> None:
+    last = last_send([_send(1, "update", "live"), _send(2, "patch", "live")])
+    left = {
+        "price": _left("499", "facts.selling_price"),
+        "mrp": _left("999", "facts.mrp"),
+        "material": _left(None, "attributes.fabric_type"),
+    }
+    sent = {**_item(material="Linen"), "paths": {**OFFER, "material": ["attributes.fabric_type"]}}
+    sent["attributes"]["purchasable_offer"] = _offer(449, 899)
+    records = {
+        "key-1": {SKU: {**_item(item_name="Kurta", pattern="Solid"), "left_out": left}},
+        "key-2": {SKU: {**sent, "dropped": ["pattern"]}},
+    }
+    _state, items = added_up(last, records, {})
+    assert "held" not in items[SKU] and not items[SKU].get("unknown")
+    assert set(items[SKU]["attributes"]) == {"item_name", "material", "purchasable_offer"}
+    assert "pattern" not in items[SKU]["since"]
+
+
+def test_a_partly_taken_item_with_no_word_keeps_what_was_left_out() -> None:
+    sends = [_send(1, "update", "partially_accepted"), _send(2, "patch", "live")]
+    left = {
+        "material": _left([{"value": "Cotton", "marketplace_id": HERE}], "attributes.fabric_type")
+    }
+    records = {
+        "key-1": {SKU: {**_item(item_name="Not known"), "left_out": left}},
+        "key-2": {SKU: _item(pattern="Solid")},
+    }
+    _state, items = added_up(last_send(sends), records, {})
+    assert _values(items) == {"material": "Cotton", "pattern": "Solid"}
+
+
 # ---- one listing ----
 
 
