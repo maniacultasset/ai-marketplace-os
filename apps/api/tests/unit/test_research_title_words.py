@@ -254,3 +254,9 @@ def test_an_own_text_has_a_length_limit_and_a_normal_one_is_kept() -> None:
     assert said(fit="\N{VULGAR FRACTION ONE HALF}").facts["fit"].values == (
         "\N{VULGAR FRACTION ONE HALF}",
     )
+
+
+def test_a_line_break_in_an_own_text_parts_two_words() -> None:
+    own = own_product(product_facts(occasion="Breathable\nParty", fit="Slim\tfit"), saved_at=NOW)
+    assert own.describing["occasion"] == "Breathable Party"
+    assert own.facts["fit"].values == ("Slim fit",)

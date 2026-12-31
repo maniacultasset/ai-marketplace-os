@@ -115,6 +115,8 @@ def _fibres(value: Sequence[Any]) -> str | None:
 
 def _short(value: object, cap: int) -> str | None:
     """The seller's text at a length the comparison works with, in both of its written forms."""
+    if isinstance(value, str):
+        value = " ".join(value.split())  # a line break parts two words
     text = clean_market_text(value, cap)
     plain = unicodedata.normalize("NFKC", text or "")
     return text if len(plain) <= 2 * cap else clean_market_text(plain, cap)
